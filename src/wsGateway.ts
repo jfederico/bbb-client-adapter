@@ -2,7 +2,7 @@ import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { AdapterConfig } from './config.js';
-import { enforceClientText } from './enforce/mutations.js';
+import { enforceClientText, applyAliasToUpstream, type ResponseAlias } from './enforce/mutations.js';
 import { log } from './log.js';
 
 const SUBPROTOCOL = 'graphql-transport-ws';
@@ -40,6 +40,7 @@ export function createWsGateway(config: AdapterConfig) {
       });
 
       const pending: Array<{ data: RawData | string; binary: boolean }> = [];
+      const aliasById = new Map<string, ResponseAlias>();
       let upstreamOpen = false;
 
       const toUpstream = (data: RawData | string, binary: boolean): void => {
@@ -75,13 +76,23 @@ export function createWsGateway(config: AdapterConfig) {
           log.info(`ws#${id} rejected op ${decision.id}: ${decision.message}`);
           return; // not forwarded
         }
-        toUpstream(decision.type === 'rewrite' ? decision.text : data, false);
+        if (decision.type === 'rewrite') {
+          if (decision.response) aliasById.set(decision.response.id, decision.response);
+          toUpstream(decision.text, false);
+          return;
+        }
+        toUpstream(data, false);
       });
 
-      // upstream -> client
+      // upstream -> client (remap aliased mutation results when any alias is pending)
       upstream.on('message', (data: RawData, isBinary: boolean) => {
         if (config.logFrames) log.info(`ws#${id} u->c ${frameLen(data)}b`);
-        if (client.readyState === WebSocket.OPEN) client.send(data, { binary: isBinary });
+        if (client.readyState !== WebSocket.OPEN) return;
+        if (!isBinary && aliasById.size > 0) {
+          client.send(applyAliasToUpstream(data.toString(), aliasById));
+        } else {
+          client.send(data, { binary: isBinary });
+        }
       });
 
       const closeBoth = (who: string, code: number, reason: Buffer): void => {

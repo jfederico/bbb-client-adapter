@@ -30,23 +30,27 @@ This milestone proves a client can reach the real meeting through the adapter.
 ## Enforcement (in the WS gateway)
 
 Contract rules are applied to client operation frames before they reach the server,
-without changing the transport. The parser fails open: anything unparseable or
-unexpected is forwarded verbatim, so legitimate traffic is never broken.
+without changing the transport. The parser fails open: anything unparseable, or a literal
+it cannot type safely (enum/object/null), is forwarded verbatim, so legitimate traffic is
+never broken.
 
-**Implemented — jfederico/bigbluebutton#6 (request-side):**
+**Implemented — jfederico/bigbluebutton#6, mutations read with a GraphQL parser:**
 
-- A mutation operation may carry only one top-level field. An operation with two
-  mutations is rejected and nothing is forwarded, so neither runs. On a stock server the
-  first mutation would run; through the adapter it is refused — verified against the
-  contract's `issue-6-mutation-parsing` proposal test (fails stock-direct, passes through
-  the adapter), with conformance still 19/19.
+- single mutation per operation — two mutations in one operation are rejected and nothing
+  is forwarded, so neither runs
+- `operationName` chooses which operation of a multi-operation document runs (only that
+  one is forwarded, never the first by position)
+- inline literal arguments are converted to variables (with inferred scalar types), so the
+  stock server accepts them
+- an aliased mutation is forwarded under its field name and its result mapped back under
+  the alias on the way out
 
-**Next — needs request+response rewriting (rest of #6, then the other proposals):**
+All four `issue-6-mutation-parsing` proposal tests pass through the adapter and fail
+against the stock server directly (0/4 stock → 4/4 adapter); conformance stays 19/19
+through the adapter.
 
-- convert inline literal arguments to variables so the stock server accepts them, and
-  honour `operationName` when a document holds several operations (both exercised by
-  tests whose message text is an inline literal)
-- map aliased mutation results back under their alias
+**Next proposals:**
+
 - pre-join rule by root field (#5), client selection at join (#7), server-owned client
   settings and feature switches (#15/#21/#22, e.g. polls/quizzes/transcription), and
   "not responding" grading (#8)
