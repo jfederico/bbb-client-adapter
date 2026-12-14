@@ -162,15 +162,28 @@ export function createHttpProxy(config: AdapterConfig) {
       // The join's own client wins; with none, the meeting's (#13); else the default.
       const meetingClient = meetingClients.get(queryParam(req, 'meetingID'));
       const choice = resolveClient(queryParam(req, 'client'), config, meetingClient);
-      if (!choice.ok) return refuse('join', choice.name);
-      joinTargets.set(req, choice.target);
+      // An empty target is a meeting whose client only the server knows (#13): keep the server's URL.
+      if (choice.ok) {
+        if (choice.target) joinTargets.set(req, choice.target);
+      } else if (!config.serverChanges.has(7)) {
+        return refuse('join', choice.name);
+      }
+      // With #7 the server has its own allowedClientUrls: a name the adapter does not serve goes to
+      // it, and the server's answer (its client URL, or invalidClient) reaches the caller unchanged.
     } else if (path === CREATE_PATH) {
       const name = queryParam(req, 'client');
       const meetingID = queryParam(req, 'meetingID');
       if (name) {
         const choice = resolveClient(name, config);
-        if (!choice.ok) return refuse('create', choice.name);
-        if (meetingID) createChoices.set(req, { meetingID, target: choice.target });
+        if (choice.ok) {
+          if (meetingID) createChoices.set(req, { meetingID, target: choice.target });
+        } else if (!config.serverChanges.has(13)) {
+          return refuse('create', choice.name);
+        } else if (meetingID) {
+          // With #13 the server decides whether the create's client is allowed, and the meeting's
+          // joins keep the server's client URL (remembered as an empty target).
+          createChoices.set(req, { meetingID, target: '' });
+        }
       }
       // A caller's clientSettingsOverrideJsonUrl takes precedence in bbb-web: add nothing then.
       if (config.clientSettings && !queryParam(req, 'clientSettingsOverrideJsonUrl')) {

@@ -148,6 +148,26 @@ only the control tests pass).
 in front of an unmodified server (one bbb-web setting, see #8), and conformance stays 19/19 —
 the same result Phase 2's server changes reach on their own.
 
+## In front of a server with the changes
+
+A server that has the proposed changes (the fork's `loco` branches) enforces them itself. List
+them in `ADAPTER_SERVER_CHANGES` (`all` for every one) and the adapter stops doing each a second
+time:
+
+| Change | What the adapter leaves to the server |
+| --- | --- |
+| #5 | pre-join access: no operation is held or renamed (and no join watch, with #19) |
+| #6 | mutations go as the client wrote them: no single-mutation rule, no alias or literal rewrite |
+| #7, #13 | which clients are allowed: a `client` the adapter does not serve goes to the server, which answers with its own client URL or `invalidClient`. A client the adapter does serve (`ADAPTER_CLIENTS`) still goes to the adapter's copy, so that name must be in the server's `allowedClientUrls` too |
+| #8 | the connection-status values (`ADAPTER_CONNECTION_STATUS` is not sent) |
+| #15 + #21 | limits and behaviours (`ADAPTER_CLIENT_SETTINGS` is not sent) |
+| #17, #18 | disabled features (the meeting's features are not read) |
+| #19 | the unmute answer |
+
+What stays the adapter's on such a server: serving client builds (`ADAPTER_STATIC`), sending each
+client to its page on the adapter's origin, and rewriting the advertised GraphQL URLs.
+`profiles/loco.env` is the conformance profile for such a server.
+
 ## Run
 
 ```sh
@@ -171,6 +191,7 @@ Config (env, see `.env.example`):
 | `ADAPTER_CONNECTION_STATUS` | unset | server-owned heartbeat: `interval,warning,danger,critical` in ms (e.g. `4000,300,600,900`) |
 | `ADAPTER_STATIC` | unset | client builds the adapter serves itself: `/prefix/=directory`, separated by `,` (e.g. `/meet/=/home/ubuntu/xdev/bbb-client-meet/dist`). A path with no file gets the prefix's `index.html`. |
 | `ADAPTER_CLIENT_SETTINGS` | unset | other server-owned client settings, as a JSON object merged into every create |
+| `ADAPTER_SERVER_CHANGES` | unset | proposals the server implements itself, by issue number (`5,6,7`) or `all`: the adapter leaves those to the server (see below) |
 
 ## Check
 

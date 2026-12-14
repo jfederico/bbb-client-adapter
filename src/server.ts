@@ -37,4 +37,7 @@ server.listen(config.port, () => {
     `bbb-client-adapter on :${config.port} -> ${config.upstreamOrigin} ` +
       `(ws ${config.upstreamWsOrigin}/graphql)`,
   );
+  if (config.serverChanges.size) {
+    log.info(`left to the server (ADAPTER_SERVER_CHANGES): #${[...config.serverChanges].sort((a, b) => a - b).join(', #')}`);
+  }
 });

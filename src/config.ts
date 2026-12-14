@@ -41,6 +41,32 @@ export interface AdapterConfig {
    * ADAPTER_CONNECTION_STATUS (interval,warning,danger,critical) on top.
    */
   clientSettings: JsonObject | null;
+  /**
+   * The proposals the upstream server implements itself (jfederico/bigbluebutton issue numbers),
+   * from ADAPTER_SERVER_CHANGES (`5,6,7` or `all`). The adapter leaves each of these to the
+   * server instead of enforcing it a second time. Empty for an unmodified server.
+   */
+  serverChanges: ReadonlySet<number>;
+}
+
+/** The proposals the adapter can enforce, by issue number. */
+export const KNOWN_CHANGES = [5, 6, 7, 8, 13, 15, 17, 18, 19, 21] as const;
+
+/** Parse ADAPTER_SERVER_CHANGES: issue numbers (with or without `#`), or `all`. */
+export function parseServerChanges(spec: string): Set<number> {
+  const out = new Set<number>();
+  for (const part of spec.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean)) {
+    if (part.toLowerCase() === 'all') {
+      KNOWN_CHANGES.forEach((n) => out.add(n));
+      continue;
+    }
+    const n = Number(part.replace(/^#/, ''));
+    if (!(KNOWN_CHANGES as readonly number[]).includes(n)) {
+      throw new Error(`ADAPTER_SERVER_CHANGES: unknown change "${part}" (known: ${KNOWN_CHANGES.join(', ')}, all)`);
+    }
+    out.add(n);
+  }
+  return out;
 }
 
 function envBool(name: string, def: boolean): boolean {
@@ -66,9 +92,13 @@ function parseClients(spec: string): Record<string, string> {
   return out;
 }
 
-function loadClientSettings(): JsonObject | null {
+/**
+ * The settings the adapter puts in every create. A server with #15 and #21 owns its limits and
+ * behaviours, and one with #8 its connection status, so those parts are left out for it.
+ */
+function loadClientSettings(serverChanges: ReadonlySet<number>): JsonObject | null {
   let out: JsonObject | null = null;
-  const json = process.env.ADAPTER_CLIENT_SETTINGS;
+  const json = serverChanges.has(15) && serverChanges.has(21) ? '' : process.env.ADAPTER_CLIENT_SETTINGS;
   if (json && json.trim()) {
     const parsed: unknown = JSON.parse(json); // fail fast on a bad config
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
@@ -77,13 +107,14 @@ function loadClientSettings(): JsonObject | null {
     out = parsed as JsonObject;
   }
   const cs = process.env.ADAPTER_CONNECTION_STATUS;
-  if (cs && cs.trim()) out = deepMerge(out ?? {}, connectionStatusSettings(cs));
+  if (cs && cs.trim() && !serverChanges.has(8)) out = deepMerge(out ?? {}, connectionStatusSettings(cs));
   return out;
 }
 
 export function loadConfig(): AdapterConfig {
   const upstreamOrigin = (process.env.UPSTREAM_ORIGIN ?? 'https://127.0.0.1').replace(/\/+$/, '');
   const upstreamWsOrigin = upstreamOrigin.replace(/^http/, 'ws');
+  const serverChanges = parseServerChanges(process.env.ADAPTER_SERVER_CHANGES ?? '');
   return {
     port: Number(process.env.ADAPTER_PORT ?? 3100),
     upstreamOrigin,
@@ -93,7 +124,8 @@ export function loadConfig(): AdapterConfig {
     rewriteAdvertised: envBool('REWRITE_ADVERTISED_URLS', true),
     defaultClientPath: process.env.ADAPTER_DEFAULT_CLIENT ?? '/html5client/',
     clients: parseClients(process.env.ADAPTER_CLIENTS ?? 'conformance=/html5client/?client=conformance'),
-    clientSettings: loadClientSettings(),
+    clientSettings: loadClientSettings(serverChanges),
+    serverChanges,
     staticDirs: parseStatic(process.env.ADAPTER_STATIC ?? ''),
   };
 }

@@ -43,6 +43,9 @@ export function createWsGateway(config: AdapterConfig) {
         },
       });
 
+      const server = config.serverChanges;
+      const needJoinWatch = !server.has(5) || !server.has(19);
+      const needFeatures = !server.has(17) || !server.has(18);
       const pending: Array<{ data: RawData | string; binary: boolean }> = [];
       const aliasById = new Map<string, ResponseAlias>();
       const held: string[] = [];
@@ -77,6 +80,9 @@ export function createWsGateway(config: AdapterConfig) {
       // the join mutation is accepted) — a held `user` subscription evaluated too early errors.
       // The watch is the adapter's own subscription; its frames never reach the client.
       const injectJoinWatch = (): void => {
+        // The watch releases held pre-join ops (#5) and learns the userId (#19): not needed when
+        // the server does both itself.
+        if (!needJoinWatch) return;
         if (joined || joinWatching) return;
         joinWatching = true;
         toUpstream(
@@ -116,7 +122,7 @@ export function createWsGateway(config: AdapterConfig) {
           return;
         }
         const text = data.toString();
-        if (!featuresRead) {
+        if (needFeatures && !featuresRead) {
           // connection_init carries the session token: read the meeting's disabled features with it.
           const token = sessionTokenOf(text);
           if (token) {
@@ -129,7 +135,7 @@ export function createWsGateway(config: AdapterConfig) {
         if (featuresRead && disabledFeatures === null && FEATURE_GATED.test(text)) await featuresRead;
         let decision: ReturnType<typeof enforceClientText>;
         try {
-          decision = enforceClientText(text, { joined, userId, disabledFeatures });
+          decision = enforceClientText(text, { joined, userId, disabledFeatures, serverChanges: server });
         } catch (e) {
           log.warn(`ws#${id} enforce error`, (e as Error).message);
           decision = { type: 'forward' };

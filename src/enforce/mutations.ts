@@ -61,6 +61,8 @@ export interface ClientState {
   userId?: string;
   /** The meeting's disabled features, once read from the server (#17, #18); null = unknown. */
   disabledFeatures?: Set<string> | null;
+  /** Proposals the server implements itself (issue numbers): the adapter leaves those checks to it. */
+  serverChanges?: ReadonlySet<number>;
 }
 
 /** Remembered so a mutation's result can be renamed from its field to its alias. */
@@ -114,6 +116,7 @@ export function enforceClientText(text: string, state: ClientState): Decision {
   if (!chosen) return FORWARD;
 
   if (chosen.operation === 'mutation') return enforceMutation(msg, doc, ops, chosen, id, state);
+  if (state.serverChanges?.has(5)) return FORWARD; // the server decides pre-join access by root field
   return enforcePreJoin(msg, doc, chosen, state.joined);
 }
 
@@ -128,7 +131,8 @@ function enforceMutation(
   id: string,
   state: ClientState,
 ): Decision {
-  if (chosen.selectionSet.selections.length > 1) {
+  const server = state.serverChanges;
+  if (!server?.has(6) && chosen.selectionSet.selections.length > 1) {
     return {
       type: 'reject',
       id,
@@ -146,6 +150,8 @@ function enforceMutation(
 
   const gated = featureGate(field, msg.payload.variables ?? {}, state, id);
   if (gated) return gated;
+  // The server reads mutations with a GraphQL parser: forward this one as the client wrote it.
+  if (server?.has(6)) return { type: 'forward', joinId };
 
   const alias = field.alias?.value;
   const hasAlias = Boolean(alias && alias !== field.name.value);
@@ -202,16 +208,19 @@ function featureGate(
   id: string,
 ): Decision | null {
   const off = state.disabledFeatures;
+  const server = state.serverChanges;
   // The server would accept it and do nothing: answer `true` under the name the client asked for.
   const ignored = (): Decision => ({ type: 'answer', id, data: { [field.alias?.value ?? field.name.value]: true } });
   switch (field.name.value) {
     case 'pollCreate':
+      if (server?.has(17)) return null;
       if (off?.has('polls')) return ignored();
       if (off?.has('quizzes') && argValue(field, 'quiz', vars) === true) return ignored();
       return null;
     case 'userSetSpeechLocale':
-      return off?.has('liveTranscription') ? ignored() : null;
+      return !server?.has(18) && off?.has('liveTranscription') ? ignored() : null;
     case 'userUnmuteRequestAnswer': {
+      if (server?.has(19)) return null;
       const target = argValue(field, 'userId', vars);
       if (state.userId && typeof target === 'string' && target !== state.userId) {
         return {
