@@ -34,6 +34,15 @@ import {
  *  - the client's userJoinMeeting mutation is flagged (joinId) so the gateway can watch for the
  *    user actually joining before releasing held operations
  *
+ * #17/#18 — the meeting's disabledFeatures hold for every path to a feature: with `polls`
+ * disabled no pollCreate starts a poll (custom ones included), with `quizzes` disabled no quiz,
+ * and with `liveTranscription` disabled userSetSpeechLocale changes nothing. The proposed server
+ * accepts the mutation and akka-apps ignores it, so the adapter answers it itself (`true`, as the
+ * action would) and does not forward it.
+ *
+ * #19 — userUnmuteRequestAnswer answers only the caller's own unmute request: naming another
+ * user is refused.
+ *
  * Frame-local and fails open: anything unparseable, a literal that cannot be typed safely, or a
  * root selection that is not a plain field, is forwarded verbatim so nothing breaks.
  */
@@ -41,7 +50,18 @@ export type Decision =
   | { type: 'forward'; joinId?: string }
   | { type: 'rewrite'; text: string; response?: ResponseAlias; joinId?: string }
   | { type: 'reject'; id: string; message: string }
+  /** Answer the operation without forwarding it (a mutation the server would accept and ignore). */
+  | { type: 'answer'; id: string; data: Record<string, unknown> }
   | { type: 'hold' };
+
+/** What the gateway knows about the connection; unknown values make the checks fail open. */
+export interface ClientState {
+  joined: boolean;
+  /** The connection's own userId, once known (#19). */
+  userId?: string;
+  /** The meeting's disabled features, once read from the server (#17, #18); null = unknown. */
+  disabledFeatures?: Set<string> | null;
+}
 
 /** Remembered so a mutation's result can be renamed from its field to its alias. */
 export interface ResponseAlias {
@@ -66,7 +86,7 @@ const REWRITE_NAME = 'userCurrentSubscription';
 
 const FORWARD: Decision = { type: 'forward' };
 
-export function enforceClientText(text: string, state: { joined: boolean }): Decision {
+export function enforceClientText(text: string, state: ClientState): Decision {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let msg: any;
   try {
@@ -93,7 +113,7 @@ export function enforceClientText(text: string, state: { joined: boolean }): Dec
   const chosen = pickOperation(ops, opName);
   if (!chosen) return FORWARD;
 
-  if (chosen.operation === 'mutation') return enforceMutation(msg, doc, ops, chosen, id);
+  if (chosen.operation === 'mutation') return enforceMutation(msg, doc, ops, chosen, id, state);
   return enforcePreJoin(msg, doc, chosen, state.joined);
 }
 
@@ -106,6 +126,7 @@ function enforceMutation(
   ops: OperationDefinitionNode[],
   chosen: OperationDefinitionNode,
   id: string,
+  state: ClientState,
 ): Decision {
   if (chosen.selectionSet.selections.length > 1) {
     return {
@@ -122,6 +143,9 @@ function enforceMutation(
   // Release held pre-join operations once the server has answered this join (see the gateway),
   // not when it is sent, so the user row exists before a held `user` subscription is evaluated.
   const joinId = field.name.value === 'userJoinMeeting' ? id : undefined;
+
+  const gated = featureGate(field, msg.payload.variables ?? {}, state, id);
+  if (gated) return gated;
 
   const alias = field.alias?.value;
   const hasAlias = Boolean(alias && alias !== field.name.value);
@@ -160,6 +184,47 @@ function enforceMutation(
   const decision: Decision = { type: 'rewrite', text: JSON.stringify({ ...msg, payload }), joinId };
   if (hasAlias && alias) decision.response = { id, field: field.name.value, alias };
   return decision;
+}
+
+// ---- #17/#18/#19: feature switches and the unmute answer ------------------
+
+/** An argument's value, from the variables or an inline literal; undefined when absent. */
+function argValue(field: FieldNode, name: string, vars: Record<string, unknown>): unknown {
+  const arg = field.arguments?.find((a) => a.name.value === name);
+  if (!arg) return undefined;
+  return arg.value.kind === Kind.VARIABLE ? vars[arg.value.name.value] : valueToJs(arg.value);
+}
+
+function featureGate(
+  field: FieldNode,
+  vars: Record<string, unknown>,
+  state: ClientState,
+  id: string,
+): Decision | null {
+  const off = state.disabledFeatures;
+  // The server would accept it and do nothing: answer `true` under the name the client asked for.
+  const ignored = (): Decision => ({ type: 'answer', id, data: { [field.alias?.value ?? field.name.value]: true } });
+  switch (field.name.value) {
+    case 'pollCreate':
+      if (off?.has('polls')) return ignored();
+      if (off?.has('quizzes') && argValue(field, 'quiz', vars) === true) return ignored();
+      return null;
+    case 'userSetSpeechLocale':
+      return off?.has('liveTranscription') ? ignored() : null;
+    case 'userUnmuteRequestAnswer': {
+      const target = argValue(field, 'userId', vars);
+      if (state.userId && typeof target === 'string' && target !== state.userId) {
+        return {
+          type: 'reject',
+          id,
+          message: 'userUnmuteRequestAnswer answers only your own unmute request. Rejected by the adapter; nothing ran.',
+        };
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
 }
 
 // ---- #5: pre-join by root field ------------------------------------------

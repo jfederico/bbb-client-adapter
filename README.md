@@ -126,10 +126,27 @@ values go in `ADAPTER_CLIENT_SETTINGS` and reach the server through the same cre
 `issue-15` 0/2 → 2/2 and `issue-21` 0/3 → 3/3 through the adapter, with
 `profiles/conformance.env`.
 
-**Next proposals:**
+**Implemented — jfederico/bigbluebutton#17, #18 and #19, feature switches and the unmute answer:**
 
-- the feature switches for custom polls and quizzes (#17) and speech locale (#18), and the
-  unmute answer (#19)
+- the meeting's `disabledFeatures` hold for every path to a feature: with `polls` disabled no
+  `pollCreate` starts a poll (custom polls included), with `quizzes` disabled no quiz starts, and
+  with `liveTranscription` disabled `userSetSpeechLocale` changes nothing. The proposed server
+  accepts such a mutation and ignores it, so the adapter answers it itself (`true`, as the
+  action would) and never forwards it
+- `userUnmuteRequestAnswer` answers only the caller's own unmute request; naming another user is
+  refused with an error
+- the adapter reads the meeting's disabled features from the server's own `meetingStaticData`
+  (the call html5 makes), with the session token from `connection_init` and the session cookie,
+  so server defaults count too and an adapter restart loses nothing; it learns the user's id
+  from its join watch. If either cannot be learned the mutation is forwarded unchanged. Client
+  frames are handled in order, so a mutation that waits for the features keeps its place
+
+`issue-17` 1/3 → 3/3, `issue-18` 1/2 → 2/2, `issue-19` 1/2 → 2/2 through the adapter (on stock
+only the control tests pass).
+
+**Status:** with `profiles/conformance.env`, **all 31 proposal tests pass through the adapter**
+in front of an unmodified server (one bbb-web setting, see #8), and conformance stays 19/19 —
+the same result Phase 2's server changes reach on their own.
 
 ## Run
 

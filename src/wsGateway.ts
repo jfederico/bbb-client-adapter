@@ -3,6 +3,10 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { AdapterConfig } from './config.js';
 import { enforceClientText, applyAliasToUpstream, type ResponseAlias } from './enforce/mutations.js';
+import { fetchDisabledFeatures, sessionTokenOf } from './enforce/features.js';
+
+/** Mutations whose decision depends on the meeting's disabled features (#17, #18). */
+const FEATURE_GATED = /\b(pollCreate|userSetSpeechLocale)\b/;
 import { log } from './log.js';
 
 const SUBPROTOCOL = 'graphql-transport-ws';
@@ -46,6 +50,13 @@ export function createWsGateway(config: AdapterConfig) {
       const JOIN_WATCH_ID = '_adapter_joinwatch';
       let joined = false;
       let joinWatching = false;
+      /** The connection's own userId, from the join watch (#19). */
+      let userId: string | undefined;
+      /** The meeting's disabled features from the server (#17, #18); null until read or unreadable. */
+      let disabledFeatures: Set<string> | null = null;
+      let featuresRead: Promise<void> | null = null;
+      /** Client frames are handled one after another, so a frame that waits keeps its place. */
+      let chain: Promise<void> = Promise.resolve();
       let upstreamOpen = false;
 
       const toUpstream = (data: RawData | string, binary: boolean): void => {
@@ -73,7 +84,7 @@ export function createWsGateway(config: AdapterConfig) {
             id: JOIN_WATCH_ID,
             type: 'subscribe',
             payload: {
-              query: 'subscription userCurrentSubscription { user_current { joined } }',
+              query: 'subscription userCurrentSubscription { user_current { userId joined } }',
               variables: {},
               operationName: 'userCurrentSubscription',
             },
@@ -94,14 +105,31 @@ export function createWsGateway(config: AdapterConfig) {
       // client -> upstream, with contract enforcement on text (operation) frames
       client.on('message', (data: RawData, isBinary: boolean) => {
         if (config.logFrames) log.info(`ws#${id} c->u ${frameLen(data)}b`);
+        chain = chain
+          .then(() => handleClientFrame(data, isBinary))
+          .catch((e: unknown) => log.warn(`ws#${id} client frame error`, (e as Error).message));
+      });
+
+      const handleClientFrame = async (data: RawData, isBinary: boolean): Promise<void> => {
         if (isBinary) {
           toUpstream(data, true);
           return;
         }
         const text = data.toString();
+        if (!featuresRead) {
+          // connection_init carries the session token: read the meeting's disabled features with it.
+          const token = sessionTokenOf(text);
+          if (token) {
+            featuresRead = fetchDisabledFeatures(config, token, req.headers.cookie).then((f) => {
+              disabledFeatures = f;
+              if (!f) log.warn(`ws#${id} could not read the meeting's disabled features; not enforcing them`);
+            });
+          }
+        }
+        if (featuresRead && disabledFeatures === null && FEATURE_GATED.test(text)) await featuresRead;
         let decision: ReturnType<typeof enforceClientText>;
         try {
-          decision = enforceClientText(text, { joined });
+          decision = enforceClientText(text, { joined, userId, disabledFeatures });
         } catch (e) {
           log.warn(`ws#${id} enforce error`, (e as Error).message);
           decision = { type: 'forward' };
@@ -111,6 +139,15 @@ export function createWsGateway(config: AdapterConfig) {
           if (client.readyState === WebSocket.OPEN) client.send(frame);
           log.info(`ws#${id} rejected op ${decision.id}: ${decision.message}`);
           return; // not forwarded
+        }
+        if (decision.type === 'answer') {
+          // Accepted and ignored, as the server would for a disabled feature: never forwarded.
+          if (client.readyState === WebSocket.OPEN) {
+            client.send(JSON.stringify({ id: decision.id, type: 'next', payload: { data: decision.data } }));
+            client.send(JSON.stringify({ id: decision.id, type: 'complete' }));
+          }
+          log.info(`ws#${id} answered op ${decision.id} itself: its feature is disabled for the meeting`);
+          return;
         }
         if (decision.type === 'hold') {
           if (held.length < MAX_HELD) {
@@ -128,7 +165,7 @@ export function createWsGateway(config: AdapterConfig) {
           toUpstream(data, false);
         }
         if (decision.joinId && !joined && !joinWatching) injectJoinWatch();
-      });
+      };
 
       // upstream -> client: remap aliased mutation results, and release held pre-join
       // operations once the injected watch reports the user is actually joined.
@@ -142,7 +179,11 @@ export function createWsGateway(config: AdapterConfig) {
         const text = data.toString();
         if (joinWatching) {
           let m:
-            | { id?: unknown; type?: unknown; payload?: { data?: { user_current?: Array<{ joined?: boolean }> } } }
+            | {
+              id?: unknown;
+              type?: unknown;
+              payload?: { data?: { user_current?: Array<{ joined?: boolean; userId?: string }> } };
+            }
             | null = null;
           try {
             m = JSON.parse(text);
@@ -150,6 +191,8 @@ export function createWsGateway(config: AdapterConfig) {
             m = null;
           }
           if (m && String(m.id) === JOIN_WATCH_ID) {
+            const me = m.payload?.data?.user_current?.[0];
+            if (m.type === 'next' && typeof me?.userId === 'string') userId = me.userId;
             if (m.type === 'next' && m.payload?.data?.user_current?.[0]?.joined === true) {
               joinWatching = false;
               toUpstream(JSON.stringify({ id: JOIN_WATCH_ID, type: 'complete' }), false);
