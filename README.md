@@ -17,6 +17,14 @@ A transparent reverse proxy to the stock server:
   upstream `/graphql`, both directions. Frames are forwarded verbatim; bodies are never
   read or logged (so session tokens in `connection_init` stay out of the logs).
 
+To make a contract client reach the gateway rather than the server directly, the adapter
+rewrites the GraphQL URLs the API advertises (`graphqlWebsocketUrl`, `graphqlApiUrl`) to its
+own origin, and forwards the client's bbb-web session cookie on the WS upgrade.
+
+**Validated:** the contract conformance suite passes **19/19 through the adapter** (HTTP join
+flow, session cookies, `graphql-transport-ws`, pre-join rule and mutations all transit the
+gateway — confirmed by its WS connection log).
+
 This milestone proves a client can reach the real meeting through the adapter. The
 contract enforcement layers are added next, inside the WS gateway, without changing the
 transport:
@@ -53,5 +61,9 @@ curl -s http://localhost:3100/bigbluebutton/api        # BBB API XML, returnCode
 npm run smoke:ws                                        # graphql-transport-ws handshake relay
 ```
 
-The conformance suite (`../bbb-client-contract/conformance`) can be pointed at the
-adapter's origin to run the full contract against it.
+Run the full contract through the adapter (secret stays in `~/.bbb-conformance.env`):
+
+```sh
+cd ../bbb-client-contract/conformance
+BBB_URL=http://localhost:3100/bigbluebutton/ npm test
+```

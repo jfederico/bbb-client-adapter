@@ -9,6 +9,12 @@ export interface AdapterConfig {
   insecureTls: boolean;
   /** Log WS frame sizes and direction. Never logs frame bodies. */
   logFrames: boolean;
+  /**
+   * Rewrite the GraphQL URLs the BBB API advertises (graphqlWebsocketUrl,
+   * graphqlApiUrl) to point at the adapter, so a contract client that follows
+   * them reaches the gateway instead of bypassing it.
+   */
+  rewriteAdvertised: boolean;
 }
 
 function envBool(name: string, def: boolean): boolean {
@@ -26,5 +32,6 @@ export function loadConfig(): AdapterConfig {
     upstreamWsOrigin,
     insecureTls: envBool('UPSTREAM_INSECURE_TLS', true),
     logFrames: envBool('LOG_FRAMES', false),
+    rewriteAdvertised: envBool('REWRITE_ADVERTISED_URLS', true),
   };
 }

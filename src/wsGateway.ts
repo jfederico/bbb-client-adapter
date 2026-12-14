@@ -29,7 +29,11 @@ export function createWsGateway(config: AdapterConfig) {
       const upstream = new WebSocket(upstreamUrl, [SUBPROTOCOL], {
         rejectUnauthorized: !config.insecureTls,
         headers: {
+          // Forward the client's bbb-web session cookie; without it an authenticated
+          // handshake is refused (the X-Session-Token still travels in the init frame).
+          ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}),
           'x-forwarded-for': req.socket.remoteAddress ?? '',
+          'x-forwarded-proto': String(req.headers['x-forwarded-proto'] ?? 'http'),
           'user-agent': String(req.headers['user-agent'] ?? 'bbb-client-adapter'),
         },
       });
