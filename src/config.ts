@@ -15,12 +15,40 @@ export interface AdapterConfig {
    * them reaches the gateway instead of bypassing it.
    */
   rewriteAdvertised: boolean;
+  /**
+   * Where a join with no `client` (or client=html5) sends the user. A path is
+   * resolved against the adapter's own origin; an absolute URL is used as-is.
+   */
+  defaultClientPath: string;
+  /**
+   * The clients a join may name (jfederico/bigbluebutton#7, `allowedClientUrls`):
+   * name -> URL (a path resolved against the adapter origin, or an absolute URL).
+   * A join naming anything else is refused with invalidClient.
+   */
+  clients: Record<string, string>;
 }
 
 function envBool(name: string, def: boolean): boolean {
   const v = process.env[name];
   if (v == null || v === '') return def;
   return /^(1|true|yes|on)$/i.test(v);
+}
+
+/**
+ * Parse `name=url` entries separated by `,` or `;` (the shape of bbb-web's allowedClientUrls).
+ * Only the first `=` splits, so a URL's own query string survives.
+ */
+function parseClients(spec: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const entry of spec.split(/[,;]/)) {
+    const e = entry.trim();
+    const i = e.indexOf('=');
+    if (i <= 0) continue;
+    const name = e.slice(0, i).trim();
+    const url = e.slice(i + 1).trim();
+    if (name && url) out[name] = url;
+  }
+  return out;
 }
 
 export function loadConfig(): AdapterConfig {
@@ -33,5 +61,7 @@ export function loadConfig(): AdapterConfig {
     insecureTls: envBool('UPSTREAM_INSECURE_TLS', true),
     logFrames: envBool('LOG_FRAMES', false),
     rewriteAdvertised: envBool('REWRITE_ADVERTISED_URLS', true),
+    defaultClientPath: process.env.ADAPTER_DEFAULT_CLIENT ?? '/html5client/',
+    clients: parseClients(process.env.ADAPTER_CLIENTS ?? 'conformance=/html5client/?client=conformance'),
   };
 }

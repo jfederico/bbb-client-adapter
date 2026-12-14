@@ -62,10 +62,26 @@ through the adapter.
 All three `issue-5-prejoin-root-fields` proposal tests pass through the adapter and fail against
 the stock server directly; conformance stays 19/19 through the adapter.
 
+**Implemented — jfederico/bigbluebutton#7, a join names its client:**
+
+- `join?...&client=<name>` sends the user to the URL the adapter allows for that name
+  (`ADAPTER_CLIENTS`, the shape of bbb-web's `allowedClientUrls`), with the same
+  `sessionToken` parameter the default client gets — in the `<url>` of a redirect=false join
+  and the `Location` of a redirect=true one
+- no `client`, or `client=html5`, keeps the default client (`ADAPTER_DEFAULT_CLIENT`)
+- any other name is refused with `invalidClient` before the join reaches the server, so no
+  user is joined for a client it cannot use
+- every join URL is on the adapter's own origin, so the client page loads through the gateway
+
+All five `issue-7` proposal tests pass through the adapter; against the stock server directly
+the two that check joins without `client` pass and the three new behaviours fail (2/5 → 5/5).
+Conformance stays 19/19.
+
 **Next proposals:**
 
-- client selection at join (#7), server-owned client settings and feature switches
-  (#15/#21/#22, e.g. polls/quizzes/transcription), and "not responding" grading (#8)
+- the meeting's client chosen at create (#13, builds on #7), server-owned client settings and
+  feature switches (#15/#21/#22, e.g. polls/quizzes/transcription), and "not responding"
+  grading (#8)
 
 ## Run
 
@@ -84,6 +100,9 @@ Config (env, see `.env.example`):
 | `UPSTREAM_INSECURE_TLS` | `true` | accept the dev server's self-signed cert |
 | `ADAPTER_PORT` | `3100` | port the adapter listens on (plain HTTP/WS) |
 | `LOG_FRAMES` | `false` | log WS frame sizes/direction (never bodies) |
+| `ADAPTER_DEFAULT_CLIENT` | `/html5client/` | where a join without `client` goes (path on the adapter origin, or absolute URL) |
+| `ADAPTER_CLIENTS` | `conformance=/html5client/?client=conformance` | clients a join may name: `name=url`, separated by `,` or `;` |
+| `REWRITE_ADVERTISED_URLS` | `true` | point the API's advertised GraphQL URLs at the adapter |
 
 ## Check
 
