@@ -1,5 +1,6 @@
 import httpProxy from 'http-proxy';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
 import type { AdapterConfig } from './config.js';
 import {
   CREATE_PATH,
@@ -15,6 +16,7 @@ import {
   tokenFromLocation,
   tokenFromXml,
 } from './enforce/join.js';
+import { injectClientSettings, type JsonObject } from './enforce/settings.js';
 import { log } from './log.js';
 
 const API_PREFIX = '/bigbluebutton/api';
@@ -27,7 +29,9 @@ const API_PREFIX = '/bigbluebutton/api';
  *  - it rewrites the GraphQL URLs the API advertises so a client that follows
  *    them reaches the adapter, not the server directly, and
  *  - a join sends the user to the client it names (#7), or else to the client its
- *    meeting was created with (#13), on the adapter's origin.
+ *    meeting was created with (#13), on the adapter's origin, and
+ *  - a create carries the client settings the server owns (#8), in its
+ *    clientSettingsOverride module, so the unmodified server enforces them.
  */
 export function createHttpProxy(config: AdapterConfig) {
   const proxy = httpProxy.createProxyServer({
@@ -116,8 +120,37 @@ export function createHttpProxy(config: AdapterConfig) {
     }
   });
 
+  /** Forward a create with the server's client settings merged into its POST body (#8). */
+  function proxyCreateWithSettings(req: IncomingMessage, res: ServerResponse, settings: JsonObject): void {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('error', (e) => {
+      log.warn('create body read error', e.message);
+      if (!res.headersSent) res.writeHead(400);
+      res.end();
+    });
+    req.on('end', () => {
+      const original = Buffer.concat(chunks);
+      const body = injectClientSettings(original.toString('utf8'), settings);
+      if (body === null) {
+        log.warn('create body is not a <modules> document the adapter can extend; forwarded unchanged');
+        proxy.web(req, res, { buffer: Readable.from([original]) });
+        return;
+      }
+      const buf = Buffer.from(body, 'utf8');
+      // bbb-web reads modules only from a request body; its checksum covers the query string only.
+      req.method = 'POST';
+      req.headers['content-type'] = 'application/xml; charset=utf-8';
+      req.headers['content-length'] = String(buf.length);
+      delete req.headers['transfer-encoding'];
+      proxy.web(req, res, { buffer: Readable.from([buf]) });
+    });
+  }
+
   function web(req: IncomingMessage, res: ServerResponse): void {
     const path = (req.url ?? '').split('?')[0];
+    // Force an uncompressed API response so the join URL and advertised URLs can be rewritten.
+    if ((req.url ?? '').startsWith(API_PREFIX)) delete req.headers['accept-encoding'];
     const refuse = (call: string, name: string): void => {
       // Refused before it reaches the server: no user joined, no meeting created, for a client
       // the server cannot use.
@@ -139,12 +172,15 @@ export function createHttpProxy(config: AdapterConfig) {
         if (!choice.ok) return refuse('create', choice.name);
         if (meetingID) createChoices.set(req, { meetingID, target: choice.target });
       }
+      // A caller's clientSettingsOverrideJsonUrl takes precedence in bbb-web: add nothing then.
+      if (config.clientSettings && !queryParam(req, 'clientSettingsOverrideJsonUrl')) {
+        proxyCreateWithSettings(req, res, config.clientSettings);
+        return;
+      }
     } else if (path === END_PATH) {
       const meetingID = queryParam(req, 'meetingID');
       if (meetingID) endRequests.set(req, meetingID);
     }
-    // Force an uncompressed API response so the join URL and advertised URLs can be rewritten.
-    if ((req.url ?? '').startsWith(API_PREFIX)) delete req.headers['accept-encoding'];
     proxy.web(req, res);
   }
 

@@ -1,3 +1,5 @@
+import { connectionStatusSettings, deepMerge, type JsonObject } from './enforce/settings.js';
+
 export interface AdapterConfig {
   /** Port the adapter listens on (plain HTTP/WS). */
   port: number;
@@ -26,6 +28,13 @@ export interface AdapterConfig {
    * A join naming anything else is refused with invalidClient.
    */
   clients: Record<string, string>;
+  /**
+   * Client settings the server owns (#8, #15, #21), put in every create's
+   * clientSettingsOverride so the unmodified server enforces them; null = leave
+   * html5's settings alone. From ADAPTER_CLIENT_SETTINGS (JSON) with
+   * ADAPTER_CONNECTION_STATUS (interval,warning,danger,critical) on top.
+   */
+  clientSettings: JsonObject | null;
 }
 
 function envBool(name: string, def: boolean): boolean {
@@ -51,6 +60,21 @@ function parseClients(spec: string): Record<string, string> {
   return out;
 }
 
+function loadClientSettings(): JsonObject | null {
+  let out: JsonObject | null = null;
+  const json = process.env.ADAPTER_CLIENT_SETTINGS;
+  if (json && json.trim()) {
+    const parsed: unknown = JSON.parse(json); // fail fast on a bad config
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('ADAPTER_CLIENT_SETTINGS must be a JSON object');
+    }
+    out = parsed as JsonObject;
+  }
+  const cs = process.env.ADAPTER_CONNECTION_STATUS;
+  if (cs && cs.trim()) out = deepMerge(out ?? {}, connectionStatusSettings(cs));
+  return out;
+}
+
 export function loadConfig(): AdapterConfig {
   const upstreamOrigin = (process.env.UPSTREAM_ORIGIN ?? 'https://127.0.0.1').replace(/\/+$/, '');
   const upstreamWsOrigin = upstreamOrigin.replace(/^http/, 'ws');
@@ -63,5 +87,6 @@ export function loadConfig(): AdapterConfig {
     rewriteAdvertised: envBool('REWRITE_ADVERTISED_URLS', true),
     defaultClientPath: process.env.ADAPTER_DEFAULT_CLIENT ?? '/html5client/',
     clients: parseClients(process.env.ADAPTER_CLIENTS ?? 'conformance=/html5client/?client=conformance'),
+    clientSettings: loadClientSettings(),
   };
 }

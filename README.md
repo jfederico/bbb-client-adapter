@@ -91,10 +91,32 @@ Conformance stays 19/19.
 All four `issue-13` proposal tests pass through the adapter (2/4 stock-direct → 4/4).
 Conformance stays 19/19.
 
+**Implemented — jfederico/bigbluebutton#8, the server owns the heartbeat values:**
+
+- on a stock server, akka-apps grades a heartbeat's RTT from the meeting's client settings
+  (`public.stats.rtt.*`) and Postgres marks a user "not responding" after
+  `public.stats.interval + public.stats.rtt.critical` — html5's settings.yml unless the create
+  overrides them
+- the adapter puts the server's values (`ADAPTER_CONNECTION_STATUS`) in every create's
+  `clientSettingsOverride` module, in the POST body (bbb-web's checksum covers only the query
+  string, so no secret is needed; a GET create is sent as POST). The unmodified server then
+  grades with them, and html5 reads them from the meeting's settings
+- a caller's own override wins key by key; a caller's `clientSettingsOverrideJsonUrl` takes
+  precedence in bbb-web, so the adapter adds nothing then
+- the same mechanism carries any other server-owned setting (`ADAPTER_CLIENT_SETTINGS`), the
+  base for #15/#21
+
+**Requires** `allowOverrideClientSettingsOnCreateCall=true` in
+`/etc/bigbluebutton/bbb-web.properties` (the shipped default is `false`; with it off, bbb-web
+logs that it ignored the module). This is server configuration, not a code change.
+
+All three `issue-8` proposal tests pass through the adapter (0/3 stock-direct → 3/3);
+conformance stays 19/19, direct and through the adapter.
+
 **Next proposals:**
 
-- server-owned client settings and feature switches (#15/#21/#22, e.g. polls/quizzes/
-  transcription), and "not responding" grading (#8)
+- server-owned limits and behaviours (#15/#21), the feature switches for custom polls and
+  quizzes (#17) and speech locale (#18), and the unmute answer (#19)
 
 ## Run
 
@@ -116,6 +138,8 @@ Config (env, see `.env.example`):
 | `ADAPTER_DEFAULT_CLIENT` | `/html5client/` | where a join without `client` goes (path on the adapter origin, or absolute URL) |
 | `ADAPTER_CLIENTS` | `conformance=/html5client/?client=conformance` | clients a join may name: `name=url`, separated by `,` or `;` |
 | `REWRITE_ADVERTISED_URLS` | `true` | point the API's advertised GraphQL URLs at the adapter |
+| `ADAPTER_CONNECTION_STATUS` | unset | server-owned heartbeat: `interval,warning,danger,critical` in ms (e.g. `4000,300,600,900`) |
+| `ADAPTER_CLIENT_SETTINGS` | unset | other server-owned client settings, as a JSON object merged into every create |
 
 ## Check
 
@@ -130,4 +154,6 @@ Run the full contract through the adapter (secret stays in `~/.bbb-conformance.e
 ```sh
 cd ../bbb-client-contract/conformance
 BBB_URL=http://localhost:3100/bigbluebutton/ npm test
+# proposals; #8 needs the adapter started with ADAPTER_CONNECTION_STATUS=4000,300,600,900
+BBB_URL=http://localhost:3100/bigbluebutton/ npm run test:proposals
 ```
