@@ -77,11 +77,24 @@ All five `issue-7` proposal tests pass through the adapter; against the stock se
 the two that check joins without `client` pass and the three new behaviours fail (2/5 → 5/5).
 Conformance stays 19/19.
 
+**Implemented — jfederico/bigbluebutton#13, create chooses the meeting's client:**
+
+- `create` takes the same `client=<name>` as `join`, from the same allowed list; any other
+  name is refused with `invalidClient` and no meeting is created
+- a join that names no client goes to the client its meeting was created with; a join's own
+  `client` (including `html5`) still wins
+- the adapter remembers each meeting's client only once the server confirms the create (a
+  duplicate create keeps the first choice) and forgets it once an `end` succeeds, so a call
+  with a bad checksum can neither set nor clear it. The table is in memory: an adapter restart
+  sends joins for existing meetings back to the default client
+
+All four `issue-13` proposal tests pass through the adapter (2/4 stock-direct → 4/4).
+Conformance stays 19/19.
+
 **Next proposals:**
 
-- the meeting's client chosen at create (#13, builds on #7), server-owned client settings and
-  feature switches (#15/#21/#22, e.g. polls/quizzes/transcription), and "not responding"
-  grading (#8)
+- server-owned client settings and feature switches (#15/#21/#22, e.g. polls/quizzes/
+  transcription), and "not responding" grading (#8)
 
 ## Run
 

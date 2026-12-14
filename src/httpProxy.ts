@@ -2,10 +2,14 @@ import httpProxy from 'http-proxy';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AdapterConfig } from './config.js';
 import {
+  CREATE_PATH,
+  END_PATH,
   JOIN_PATH,
+  MeetingClients,
   adapterOrigin,
-  chooseClient,
   clientUrl,
+  queryParam,
+  resolveClient,
   invalidClientXml,
   rewriteJoinXml,
   tokenFromLocation,
@@ -22,7 +26,8 @@ const API_PREFIX = '/bigbluebutton/api';
  * except that:
  *  - it rewrites the GraphQL URLs the API advertises so a client that follows
  *    them reaches the adapter, not the server directly, and
- *  - a join sends the user to the client it names (#7), on the adapter's origin.
+ *  - a join sends the user to the client it names (#7), or else to the client its
+ *    meeting was created with (#13), on the adapter's origin.
  */
 export function createHttpProxy(config: AdapterConfig) {
   const proxy = httpProxy.createProxyServer({
@@ -36,6 +41,11 @@ export function createHttpProxy(config: AdapterConfig) {
 
   /** Join requests in flight -> the client target they resolved to. */
   const joinTargets = new WeakMap<IncomingMessage, string>();
+  /** Create requests in flight that named a client -> the meeting and its client (#13). */
+  const createChoices = new WeakMap<IncomingMessage, { meetingID: string; target: string }>();
+  /** End requests in flight -> the meeting whose client choice to forget once it ends. */
+  const endRequests = new WeakMap<IncomingMessage, string>();
+  const meetingClients = new MeetingClients();
 
   proxy.on('proxyRes', (proxyRes, req, res) => {
     const request = req as IncomingMessage;
@@ -60,7 +70,9 @@ export function createHttpProxy(config: AdapterConfig) {
     const isApiText = url.startsWith(API_PREFIX) && /(xml|json)/i.test(ct) && !encoded;
     const rewriteJoin = joinTarget !== undefined && isApiText;
     const rewriteUrls = config.rewriteAdvertised && isApiText;
-    if (!rewriteJoin && !rewriteUrls) {
+    const createChoice = isApiText ? createChoices.get(request) : undefined;
+    const endedMeeting = isApiText ? endRequests.get(request) : undefined;
+    if (!rewriteJoin && !rewriteUrls && !createChoice && endedMeeting === undefined) {
       // Stream everything else through untouched.
       out.writeHead(status, proxyRes.headers);
       proxyRes.pipe(out);
@@ -71,8 +83,13 @@ export function createHttpProxy(config: AdapterConfig) {
     proxyRes.on('data', (c: Buffer) => chunks.push(c));
     proxyRes.on('end', () => {
       let body = Buffer.concat(chunks).toString('utf8');
+      const success = /<returncode>SUCCESS<\/returncode>/.test(body);
+      // #13: remember the meeting's client only once the server has created the meeting, and
+      // forget it only once the server has ended it (a forged call cannot change either).
+      if (createChoice && success) meetingClients.remember(createChoice.meetingID, createChoice.target);
+      if (endedMeeting !== undefined && success) meetingClients.forget(endedMeeting);
       // #7, redirect=false: the join's <url> names the chosen client, on the adapter's origin.
-      if (rewriteJoin && joinTarget !== undefined && origin && /<returncode>SUCCESS<\/returncode>/.test(body)) {
+      if (rewriteJoin && joinTarget !== undefined && origin && success) {
         const token = tokenFromXml(body);
         if (token) body = rewriteJoinXml(body, clientUrl(joinTarget, origin, token));
       }
@@ -101,16 +118,30 @@ export function createHttpProxy(config: AdapterConfig) {
 
   function web(req: IncomingMessage, res: ServerResponse): void {
     const path = (req.url ?? '').split('?')[0];
+    const refuse = (call: string, name: string): void => {
+      // Refused before it reaches the server: no user joined, no meeting created, for a client
+      // the server cannot use.
+      log.info(`${call} refused: client "${name}" is not allowed`);
+      res.writeHead(200, { 'content-type': 'text/xml;charset=utf-8' });
+      res.end(invalidClientXml(name));
+    };
     if (path === JOIN_PATH) {
-      const choice = chooseClient(req, config);
-      if (!choice.ok) {
-        // Refused before it reaches the server, so no user is joined for a client it cannot use.
-        log.info(`join refused: client "${choice.name}" is not allowed`);
-        res.writeHead(200, { 'content-type': 'text/xml;charset=utf-8' });
-        res.end(invalidClientXml(choice.name));
-        return;
-      }
+      // The join's own client wins; with none, the meeting's (#13); else the default.
+      const meetingClient = meetingClients.get(queryParam(req, 'meetingID'));
+      const choice = resolveClient(queryParam(req, 'client'), config, meetingClient);
+      if (!choice.ok) return refuse('join', choice.name);
       joinTargets.set(req, choice.target);
+    } else if (path === CREATE_PATH) {
+      const name = queryParam(req, 'client');
+      const meetingID = queryParam(req, 'meetingID');
+      if (name) {
+        const choice = resolveClient(name, config);
+        if (!choice.ok) return refuse('create', choice.name);
+        if (meetingID) createChoices.set(req, { meetingID, target: choice.target });
+      }
+    } else if (path === END_PATH) {
+      const meetingID = queryParam(req, 'meetingID');
+      if (meetingID) endRequests.set(req, meetingID);
     }
     // Force an uncompressed API response so the join URL and advertised URLs can be rewritten.
     if ((req.url ?? '').startsWith(API_PREFIX)) delete req.headers['accept-encoding'];

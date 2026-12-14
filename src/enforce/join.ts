@@ -11,15 +11,49 @@ import type { AdapterConfig } from '../config.js';
  * the list and rewrites the join's `<url>` (redirect=false) or `Location` (redirect=true).
  */
 export const JOIN_PATH = '/bigbluebutton/api/join';
+export const CREATE_PATH = '/bigbluebutton/api/create';
+export const END_PATH = '/bigbluebutton/api/end';
 
 export type ClientChoice = { ok: true; target: string } | { ok: false; name: string };
 
-/** Resolve the join's `client` parameter to a target URL (path or absolute), or refuse it. */
-export function chooseClient(req: IncomingMessage, config: AdapterConfig): ClientChoice {
-  const name = new URL(req.url ?? '/', 'http://adapter').searchParams.get('client');
-  if (name == null || name === '' || name === 'html5') return { ok: true, target: config.defaultClientPath };
+/** A query parameter of an API call, or null when absent. */
+export function queryParam(req: IncomingMessage, name: string): string | null {
+  return new URL(req.url ?? '/', 'http://adapter').searchParams.get(name);
+}
+
+/**
+ * Resolve a `client` name to a target URL (path or absolute), or refuse it. No name falls back
+ * to `fallback` (the meeting's client, #13) or the default; `html5` is always the default.
+ */
+export function resolveClient(name: string | null, config: AdapterConfig, fallback?: string): ClientChoice {
+  if (name == null || name === '') return { ok: true, target: fallback ?? config.defaultClientPath };
+  if (name === 'html5') return { ok: true, target: config.defaultClientPath };
   const target = config.clients[name];
   return target ? { ok: true, target } : { ok: false, name };
+}
+
+/**
+ * jfederico/bigbluebutton#13 — the client each meeting was created with, by external meetingID.
+ * Set only when the server confirms the create (a duplicate create keeps the first choice, as the
+ * server keeps the first meeting), cleared when an end succeeds; bounded, oldest evicted first.
+ */
+export class MeetingClients {
+  private readonly byMeeting = new Map<string, string>();
+  constructor(private readonly max = 10_000) {}
+  get(meetingID: string | null): string | undefined {
+    return meetingID ? this.byMeeting.get(meetingID) : undefined;
+  }
+  remember(meetingID: string, target: string): void {
+    if (this.byMeeting.has(meetingID)) return;
+    if (this.byMeeting.size >= this.max) {
+      const oldest = this.byMeeting.keys().next().value;
+      if (oldest !== undefined) this.byMeeting.delete(oldest);
+    }
+    this.byMeeting.set(meetingID, target);
+  }
+  forget(meetingID: string): void {
+    this.byMeeting.delete(meetingID);
+  }
 }
 
 /** The adapter's own origin as the client sees it (scheme from x-forwarded-proto, host from Host). */
