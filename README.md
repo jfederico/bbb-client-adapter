@@ -113,10 +113,23 @@ logs that it ignored the module). This is server configuration, not a code chang
 All three `issue-8` proposal tests pass through the adapter (0/3 stock-direct → 3/3);
 conformance stays 19/19, direct and through the adapter.
 
+**Implemented — jfederico/bigbluebutton#15 and #21, server-owned limits and behaviours:**
+
+The stock server already enforces these from the meeting's client settings: akka-apps reads the
+chat message length (`public.chat.max_message_length`), the custom-poll option count
+(`public.poll.maxCustom`), whether a presenter change is announced in chat
+(`public.chat.announcePresenterChangeInChat`) and the timer (`public.timer.enabled`); Postgres
+computes "ending soon" from `public.app.remainingTimeThresholdInMinutes`. So no new code: the
+values go in `ADAPTER_CLIENT_SETTINGS` and reach the server through the same create-time
+`clientSettingsOverride` as #8.
+
+`issue-15` 0/2 → 2/2 and `issue-21` 0/3 → 3/3 through the adapter, with
+`profiles/conformance.env`.
+
 **Next proposals:**
 
-- server-owned limits and behaviours (#15/#21), the feature switches for custom polls and
-  quizzes (#17) and speech locale (#18), and the unmute answer (#19)
+- the feature switches for custom polls and quizzes (#17) and speech locale (#18), and the
+  unmute answer (#19)
 
 ## Run
 
@@ -154,6 +167,15 @@ Run the full contract through the adapter (secret stays in `~/.bbb-conformance.e
 ```sh
 cd ../bbb-client-contract/conformance
 BBB_URL=http://localhost:3100/bigbluebutton/ npm test
-# proposals; #8 needs the adapter started with ADAPTER_CONNECTION_STATUS=4000,300,600,900
+# proposals: start the adapter with the values they expect (see below)
 BBB_URL=http://localhost:3100/bigbluebutton/ npm run test:proposals
+```
+
+The proposal tests expect server-owned values that differ from html5's on purpose
+(#7/#13 clients, #8 heartbeat, #15 limits, #21 behaviours). `profiles/conformance.env` holds them;
+it is a shell file, so source it:
+
+```sh
+set -a; . profiles/conformance.env; set +a
+UPSTREAM_ORIGIN=https://10.127.24.105 node dist/server.js
 ```
