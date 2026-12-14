@@ -1,0 +1,26 @@
+{
+  "name": "bbb-client-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phase 1 gateway: implements the BigBlueButton client contract in front of an unmodified BBB server.",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/server.js",
+    "dev": "tsx watch src/server.ts",
+    "smoke:ws": "node scripts/smoke-ws.mjs"
+  },
+  "dependencies": {
+    "http-proxy": "^1.18.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/http-proxy": "^1.17.15",
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
