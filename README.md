@@ -169,6 +169,7 @@ Config (env, see `.env.example`):
 | `ADAPTER_CLIENTS` | `conformance=/html5client/?client=conformance` | clients a join may name: `name=url`, separated by `,` or `;` |
 | `REWRITE_ADVERTISED_URLS` | `true` | point the API's advertised GraphQL URLs at the adapter |
 | `ADAPTER_CONNECTION_STATUS` | unset | server-owned heartbeat: `interval,warning,danger,critical` in ms (e.g. `4000,300,600,900`) |
+| `ADAPTER_STATIC` | unset | client builds the adapter serves itself: `/prefix/=directory`, separated by `,` (e.g. `/meet/=/home/ubuntu/xdev/bbb-client-meet/dist`). A path with no file gets the prefix's `index.html`. |
 | `ADAPTER_CLIENT_SETTINGS` | unset | other server-owned client settings, as a JSON object merged into every create |
 
 ## Check

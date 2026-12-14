@@ -3,11 +3,13 @@ import type { Duplex } from 'node:stream';
 import { loadConfig } from './config.js';
 import { createHttpProxy } from './httpProxy.js';
 import { createWsGateway } from './wsGateway.js';
+import { createStatic } from './static.js';
 import { log } from './log.js';
 
 const config = loadConfig();
 const httpProxy = createHttpProxy(config);
 const wsGateway = createWsGateway(config);
+const serveStatic = createStatic(config.staticDirs);
 
 const server = http.createServer((req, res) => {
   if (req.url === '/_adapter/health') {
@@ -15,6 +17,7 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true, upstream: config.upstreamOrigin }));
     return;
   }
+  if (serveStatic(req, res)) return;
   httpProxy.web(req, res);
 });
 

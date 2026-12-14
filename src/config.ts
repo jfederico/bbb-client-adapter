@@ -29,6 +29,12 @@ export interface AdapterConfig {
    */
   clients: Record<string, string>;
   /**
+   * Client builds the adapter serves itself, from ADAPTER_STATIC
+   * (`/meet/=/path/to/dist,...`): URL prefix -> directory. Lets a separate client be same-origin
+   * with the API it uses, with no change to the server's nginx.
+   */
+  staticDirs: Record<string, string>;
+  /**
    * Client settings the server owns (#8, #15, #21), put in every create's
    * clientSettingsOverride so the unmodified server enforces them; null = leave
    * html5's settings alone. From ADAPTER_CLIENT_SETTINGS (JSON) with
@@ -88,5 +94,20 @@ export function loadConfig(): AdapterConfig {
     defaultClientPath: process.env.ADAPTER_DEFAULT_CLIENT ?? '/html5client/',
     clients: parseClients(process.env.ADAPTER_CLIENTS ?? 'conformance=/html5client/?client=conformance'),
     clientSettings: loadClientSettings(),
+    staticDirs: parseStatic(process.env.ADAPTER_STATIC ?? ''),
   };
+}
+
+function parseStatic(spec: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of spec.split(',').map((x) => x.trim()).filter(Boolean)) {
+    const i = part.indexOf('=');
+    const prefix = part.slice(0, i).trim();
+    const dir = part.slice(i + 1).trim();
+    if (i <= 0 || !prefix.startsWith('/') || !prefix.endsWith('/') || !dir) {
+      throw new Error(`ADAPTER_STATIC: expected /prefix/=directory, got "${part}"`);
+    }
+    out[prefix] = dir;
+  }
+  return out;
 }

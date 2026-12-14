@@ -172,6 +172,14 @@ export function createWsGateway(config: AdapterConfig) {
       upstream.on('message', (data: RawData, isBinary: boolean) => {
         if (config.logFrames) log.info(`ws#${id} u->c ${frameLen(data)}b`);
         if (client.readyState !== WebSocket.OPEN) return;
+        // A client that reconnects (a reload, a dropped socket) may already be joined and never send
+        // userJoinMeeting again: start the join watch once the connection is acknowledged, so held
+        // operations are released whenever the server says the user is in the meeting.
+        if (!joined && !joinWatching && !isBinary && data.toString().includes('"connection_ack"')) {
+          client.send(data.toString()); // as text: a Buffer would go out as a binary frame
+          injectJoinWatch();
+          return;
+        }
         if (isBinary || (aliasById.size === 0 && !joinWatching)) {
           client.send(data, { binary: isBinary });
           return;
