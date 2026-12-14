@@ -49,11 +49,23 @@ All four `issue-6-mutation-parsing` proposal tests pass through the adapter and 
 against the stock server directly (0/4 stock → 4/4 adapter); conformance stays 19/19
 through the adapter.
 
+**Implemented — jfederico/bigbluebutton#5, the pre-join gate keys on root field, not name:**
+
+- before joining, a query/subscription selecting only `user_current`, `plugin` or `__typename`
+  is answered under any operation name — the adapter renames an operation the stock middleware
+  would hold (its name is not on the stock allowlist) to one it lets through
+- a pre-join operation selecting any other field is held with no reply and released once the
+  user has actually joined — even under a name the stock allowlist would otherwise answer early.
+  To release at the right moment the adapter watches the user's own `user_current.joined` on a
+  subscription of its own, whose frames never reach the client
+
+All three `issue-5-prejoin-root-fields` proposal tests pass through the adapter and fail against
+the stock server directly; conformance stays 19/19 through the adapter.
+
 **Next proposals:**
 
-- pre-join rule by root field (#5), client selection at join (#7), server-owned client
-  settings and feature switches (#15/#21/#22, e.g. polls/quizzes/transcription), and
-  "not responding" grading (#8)
+- client selection at join (#7), server-owned client settings and feature switches
+  (#15/#21/#22, e.g. polls/quizzes/transcription), and "not responding" grading (#8)
 
 ## Run
 

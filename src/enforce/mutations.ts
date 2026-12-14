@@ -15,36 +15,58 @@ import {
 } from 'graphql';
 
 /**
- * Contract-enforcement layer for client operations (jfederico/bigbluebutton#6): read each
- * operation with a GraphQL parser instead of trusting the stock server's regex handling.
+ * Client-operation enforcement for the contract, applied to `graphql-transport-ws`
+ * `subscribe` frames before they reach the stock server.
  *
- *  - A mutation operation may carry only ONE top-level field; two mutations are rejected and
- *    nothing is forwarded, so neither runs.
- *  - When a document holds several operations, `operationName` chooses which one runs; only
- *    that operation is forwarded, so the server cannot run the first by position.
- *  - Inline literal arguments are converted to variables, so the stock server (which rejects
- *    some inline literals) accepts them.
- *  - An aliased mutation is forwarded under its real field name, and the result is mapped
- *    back under the alias on the way out (see applyAliasToUpstream).
+ * #6 — mutations read with a GraphQL parser:
+ *  - single mutation per operation (two mutations are rejected; nothing is forwarded)
+ *  - `operationName` chooses which operation of a document runs (only it is forwarded)
+ *  - inline literal arguments are converted to variables (so the stock server accepts them)
+ *  - an aliased mutation is forwarded under its field name; its result is mapped back to the
+ *    alias on the way out (see applyAliasToUpstream)
  *
- * Frame-local and fails open: an operation that is unparseable, or carries a literal the
- * adapter cannot type safely (enum/object/null), is forwarded verbatim so nothing breaks.
+ * #5 — pre-join by root field, not operation name:
+ *  - before the user has joined, a query/subscription selecting only user_current, plugin or
+ *    __typename is allowed; if its operation name is not one the stock middleware allows, the
+ *    adapter renames it to an allowed one so the server answers it
+ *  - a pre-join operation selecting any other field is held until join, then released (the
+ *    stock middleware would answer it early when its name happens to be allowlisted)
+ *  - the client's userJoinMeeting mutation is flagged (joinId) so the gateway can watch for the
+ *    user actually joining before releasing held operations
+ *
+ * Frame-local and fails open: anything unparseable, a literal that cannot be typed safely, or a
+ * root selection that is not a plain field, is forwarded verbatim so nothing breaks.
  */
 export type Decision =
-  | { type: 'forward' }
-  | { type: 'rewrite'; text: string; response?: ResponseAlias }
-  | { type: 'reject'; id: string; message: string };
+  | { type: 'forward'; joinId?: string }
+  | { type: 'rewrite'; text: string; response?: ResponseAlias; joinId?: string }
+  | { type: 'reject'; id: string; message: string }
+  | { type: 'hold' };
 
-/** Remembered so the mutation's result can be renamed from its field to its alias. */
+/** Remembered so a mutation's result can be renamed from its field to its alias. */
 export interface ResponseAlias {
   id: string;
   field: string;
   alias: string;
 }
 
+/** Root fields a client may read before joining (AllowedRootFieldsBeforeJoining). */
+const ALLOWED_PREJOIN_FIELDS = new Set(['user_current', 'plugin', '__typename']);
+
+/** Operation names the stock middleware lets through before joining. */
+const ALLOWLISTED_NAMES = new Set([
+  'getUserInfo',
+  'getMeetingEndData',
+  'PluginConfigurationQuery',
+  'getGuestLobbyInfo',
+  'userCurrentSubscription',
+  'Patched_userCurrentSubscription',
+]);
+const REWRITE_NAME = 'userCurrentSubscription';
+
 const FORWARD: Decision = { type: 'forward' };
 
-export function enforceClientText(text: string): Decision {
+export function enforceClientText(text: string, state: { joined: boolean }): Decision {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let msg: any;
   try {
@@ -69,8 +91,22 @@ export function enforceClientText(text: string): Decision {
 
   const opName = typeof msg.payload.operationName === 'string' ? msg.payload.operationName : undefined;
   const chosen = pickOperation(ops, opName);
-  if (!chosen || chosen.operation !== 'mutation') return FORWARD;
+  if (!chosen) return FORWARD;
 
+  if (chosen.operation === 'mutation') return enforceMutation(msg, doc, ops, chosen, id);
+  return enforcePreJoin(msg, doc, chosen, state.joined);
+}
+
+// ---- #6: mutations --------------------------------------------------------
+
+function enforceMutation(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  msg: any,
+  doc: DocumentNode,
+  ops: OperationDefinitionNode[],
+  chosen: OperationDefinitionNode,
+  id: string,
+): Decision {
   if (chosen.selectionSet.selections.length > 1) {
     return {
       type: 'reject',
@@ -83,14 +119,16 @@ export function enforceClientText(text: string): Decision {
 
   const field = chosen.selectionSet.selections.find((s): s is FieldNode => s.kind === Kind.FIELD);
   if (!field) return FORWARD;
+  // Release held pre-join operations once the server has answered this join (see the gateway),
+  // not when it is sent, so the user row exists before a held `user` subscription is evaluated.
+  const joinId = field.name.value === 'userJoinMeeting' ? id : undefined;
 
   const alias = field.alias?.value;
   const hasAlias = Boolean(alias && alias !== field.name.value);
   const hasInlineLiteral = (field.arguments ?? []).some((a) => a.value.kind !== Kind.VARIABLE);
   const needSelect = ops.length > 1;
-  if (!needSelect && !hasAlias && !hasInlineLiteral) return FORWARD; // nothing to normalise
+  if (!needSelect && !hasAlias && !hasInlineLiteral) return { type: 'forward', joinId };
 
-  // Convert inline literal arguments to variables.
   const vars = new Map<string, unknown>(Object.entries(msg.payload.variables ?? {}));
   const used = new Set<string>((chosen.variableDefinitions ?? []).map((v) => v.variable.name.value));
   const synthDefs: VariableDefinitionNode[] = [];
@@ -102,7 +140,7 @@ export function enforceClientText(text: string): Decision {
       continue;
     }
     const type = graphqlTypeOf(arg.value);
-    if (!type) return FORWARD; // cannot type this literal safely: leave the operation untouched
+    if (!type) return { type: 'forward', joinId }; // cannot type this literal safely
     let name = `_a${++n}`;
     while (used.has(name)) name = `_a${++n}`;
     used.add(name);
@@ -117,15 +155,51 @@ export function enforceClientText(text: string): Decision {
     variableDefinitions: [...(chosen.variableDefinitions ?? []), ...synthDefs],
     selectionSet: { kind: Kind.SELECTION_SET, selections: [newField] },
   };
-  const trimmed: DocumentNode = {
-    kind: Kind.DOCUMENT,
-    definitions: [newOp, ...usedFragments(doc, chosen)],
-  };
+  const trimmed: DocumentNode = { kind: Kind.DOCUMENT, definitions: [newOp, ...usedFragments(doc, chosen)] };
   const payload = { ...msg.payload, query: print(trimmed), variables: Object.fromEntries(vars) };
-  const decision: Decision = { type: 'rewrite', text: JSON.stringify({ ...msg, payload }) };
+  const decision: Decision = { type: 'rewrite', text: JSON.stringify({ ...msg, payload }), joinId };
   if (hasAlias && alias) decision.response = { id, field: field.name.value, alias };
   return decision;
 }
+
+// ---- #5: pre-join by root field ------------------------------------------
+
+function enforcePreJoin(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  msg: any,
+  doc: DocumentNode,
+  chosen: OperationDefinitionNode,
+  joined: boolean,
+): Decision {
+  if (joined) return FORWARD; // the pre-join gate only applies before joining
+
+  const roots = rootFieldNames(chosen);
+  if (roots === null || roots.length === 0) return FORWARD; // cannot classify safely: fail open
+  const allAllowed = roots.every((r) => ALLOWED_PREJOIN_FIELDS.has(r));
+
+  if (!allAllowed) return { type: 'hold' }; // released after join
+
+  const name = chosen.name?.value;
+  if (name && ALLOWLISTED_NAMES.has(name)) return FORWARD;
+
+  // Allowed root fields but a name the stock middleware holds: rename it so the server answers.
+  const renamed: OperationDefinitionNode = { ...chosen, name: { kind: Kind.NAME, value: REWRITE_NAME } };
+  const trimmed: DocumentNode = { kind: Kind.DOCUMENT, definitions: [renamed, ...usedFragments(doc, chosen)] };
+  const payload = { ...msg.payload, query: print(trimmed), operationName: REWRITE_NAME };
+  return { type: 'rewrite', text: JSON.stringify({ ...msg, payload }) };
+}
+
+/** Top-level field names of an operation, or null if a root selection is not a plain field. */
+function rootFieldNames(op: OperationDefinitionNode): string[] | null {
+  const names: string[] = [];
+  for (const sel of op.selectionSet.selections) {
+    if (sel.kind !== Kind.FIELD) return null;
+    names.push(sel.name.value);
+  }
+  return names;
+}
+
+// ---- response side --------------------------------------------------------
 
 /**
  * Rename an aliased mutation's result from its field name to the alias on the way back to the
@@ -152,6 +226,8 @@ export function applyAliasToUpstream(text: string, aliasById: Map<string, Respon
   if (msg.type === 'complete' || msg.type === 'error') aliasById.delete(id);
   return out;
 }
+
+// ---- helpers --------------------------------------------------------------
 
 function pickOperation(
   ops: OperationDefinitionNode[],

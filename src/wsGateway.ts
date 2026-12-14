@@ -41,11 +41,46 @@ export function createWsGateway(config: AdapterConfig) {
 
       const pending: Array<{ data: RawData | string; binary: boolean }> = [];
       const aliasById = new Map<string, ResponseAlias>();
+      const held: string[] = [];
+      const MAX_HELD = 100;
+      const JOIN_WATCH_ID = '_adapter_joinwatch';
+      let joined = false;
+      let joinWatching = false;
       let upstreamOpen = false;
 
       const toUpstream = (data: RawData | string, binary: boolean): void => {
         if (upstreamOpen) upstream.send(data, { binary });
         else pending.push({ data, binary });
+      };
+
+      const markJoined = (): void => {
+        if (joined) return;
+        joined = true;
+        if (held.length) log.info(`ws#${id} joined; releasing ${held.length} held op(s)`);
+        for (const frame of held) toUpstream(frame, false);
+        held.length = 0;
+      };
+
+      // When the client joins, watch the user's own user_current.joined upstream so held
+      // operations are released only once the user is actually in the meeting (not merely when
+      // the join mutation is accepted) — a held `user` subscription evaluated too early errors.
+      // The watch is the adapter's own subscription; its frames never reach the client.
+      const injectJoinWatch = (): void => {
+        if (joined || joinWatching) return;
+        joinWatching = true;
+        toUpstream(
+          JSON.stringify({
+            id: JOIN_WATCH_ID,
+            type: 'subscribe',
+            payload: {
+              query: 'subscription userCurrentSubscription { user_current { joined } }',
+              variables: {},
+              operationName: 'userCurrentSubscription',
+            },
+          }),
+          false,
+        );
+        log.info(`ws#${id} watching user_current for actual join`);
       };
 
       log.info(`ws#${id} client connected -> ${upstreamUrl}`);
@@ -63,9 +98,10 @@ export function createWsGateway(config: AdapterConfig) {
           toUpstream(data, true);
           return;
         }
+        const text = data.toString();
         let decision: ReturnType<typeof enforceClientText>;
         try {
-          decision = enforceClientText(data.toString());
+          decision = enforceClientText(text, { joined });
         } catch (e) {
           log.warn(`ws#${id} enforce error`, (e as Error).message);
           decision = { type: 'forward' };
@@ -76,23 +112,56 @@ export function createWsGateway(config: AdapterConfig) {
           log.info(`ws#${id} rejected op ${decision.id}: ${decision.message}`);
           return; // not forwarded
         }
+        if (decision.type === 'hold') {
+          if (held.length < MAX_HELD) {
+            held.push(text);
+            log.info(`ws#${id} holding pre-join op (${held.length})`);
+          } else {
+            toUpstream(data, false); // safety valve: never buffer without bound
+          }
+          return;
+        }
         if (decision.type === 'rewrite') {
           if (decision.response) aliasById.set(decision.response.id, decision.response);
           toUpstream(decision.text, false);
-          return;
+        } else {
+          toUpstream(data, false);
         }
-        toUpstream(data, false);
+        if (decision.joinId && !joined && !joinWatching) injectJoinWatch();
       });
 
-      // upstream -> client (remap aliased mutation results when any alias is pending)
+      // upstream -> client: remap aliased mutation results, and release held pre-join
+      // operations once the injected watch reports the user is actually joined.
       upstream.on('message', (data: RawData, isBinary: boolean) => {
         if (config.logFrames) log.info(`ws#${id} u->c ${frameLen(data)}b`);
         if (client.readyState !== WebSocket.OPEN) return;
-        if (!isBinary && aliasById.size > 0) {
-          client.send(applyAliasToUpstream(data.toString(), aliasById));
-        } else {
+        if (isBinary || (aliasById.size === 0 && !joinWatching)) {
           client.send(data, { binary: isBinary });
+          return;
         }
+        const text = data.toString();
+        if (joinWatching) {
+          let m:
+            | { id?: unknown; type?: unknown; payload?: { data?: { user_current?: Array<{ joined?: boolean }> } } }
+            | null = null;
+          try {
+            m = JSON.parse(text);
+          } catch {
+            m = null;
+          }
+          if (m && String(m.id) === JOIN_WATCH_ID) {
+            if (m.type === 'next' && m.payload?.data?.user_current?.[0]?.joined === true) {
+              joinWatching = false;
+              toUpstream(JSON.stringify({ id: JOIN_WATCH_ID, type: 'complete' }), false);
+              markJoined();
+            } else if (m.type === 'error' || m.type === 'complete') {
+              joinWatching = false; // watch ended unexpectedly: release best-effort
+              markJoined();
+            }
+            return; // the adapter's own watch frames never reach the client
+          }
+        }
+        client.send(aliasById.size > 0 ? applyAliasToUpstream(text, aliasById) : text);
       });
 
       const closeBoth = (who: string, code: number, reason: Buffer): void => {
