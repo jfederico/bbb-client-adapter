@@ -13,6 +13,7 @@
     "smoke:ws": "node scripts/smoke-ws.mjs"
   },
   "dependencies": {
+    "graphql": "^16.9.0",
     "http-proxy": "^1.18.1",
     "ws": "^8.18.0"
   },

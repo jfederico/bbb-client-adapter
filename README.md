@@ -25,15 +25,31 @@ own origin, and forwards the client's bbb-web session cookie on the WS upgrade.
 flow, session cookies, `graphql-transport-ws`, pre-join rule and mutations all transit the
 gateway — confirmed by its WS connection log).
 
-This milestone proves a client can reach the real meeting through the adapter. The
-contract enforcement layers are added next, inside the WS gateway, without changing the
-transport:
+This milestone proves a client can reach the real meeting through the adapter.
 
-- pre-join rule (allow operations by root field, not by html5 operation name)
-- mutation parsing + rejection of out-of-contract / multi-mutation documents
-- client selection at join (`allowedClientUrls`)
-- server-owned client settings and feature switches (e.g. polls/quizzes/transcription)
-- "not responding" grading from settings
+## Enforcement (in the WS gateway)
+
+Contract rules are applied to client operation frames before they reach the server,
+without changing the transport. The parser fails open: anything unparseable or
+unexpected is forwarded verbatim, so legitimate traffic is never broken.
+
+**Implemented — jfederico/bigbluebutton#6 (request-side):**
+
+- A mutation operation may carry only one top-level field. An operation with two
+  mutations is rejected and nothing is forwarded, so neither runs. On a stock server the
+  first mutation would run; through the adapter it is refused — verified against the
+  contract's `issue-6-mutation-parsing` proposal test (fails stock-direct, passes through
+  the adapter), with conformance still 19/19.
+
+**Next — needs request+response rewriting (rest of #6, then the other proposals):**
+
+- convert inline literal arguments to variables so the stock server accepts them, and
+  honour `operationName` when a document holds several operations (both exercised by
+  tests whose message text is an inline literal)
+- map aliased mutation results back under their alias
+- pre-join rule by root field (#5), client selection at join (#7), server-owned client
+  settings and feature switches (#15/#21/#22, e.g. polls/quizzes/transcription), and
+  "not responding" grading (#8)
 
 ## Run
 

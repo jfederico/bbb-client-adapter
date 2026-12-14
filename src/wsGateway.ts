@@ -2,6 +2,7 @@ import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { AdapterConfig } from './config.js';
+import { enforceClientText } from './enforce/mutations.js';
 import { log } from './log.js';
 
 const SUBPROTOCOL = 'graphql-transport-ws';
@@ -38,8 +39,13 @@ export function createWsGateway(config: AdapterConfig) {
         },
       });
 
-      const pending: Array<{ data: RawData; binary: boolean }> = [];
+      const pending: Array<{ data: RawData | string; binary: boolean }> = [];
       let upstreamOpen = false;
+
+      const toUpstream = (data: RawData | string, binary: boolean): void => {
+        if (upstreamOpen) upstream.send(data, { binary });
+        else pending.push({ data, binary });
+      };
 
       log.info(`ws#${id} client connected -> ${upstreamUrl}`);
 
@@ -49,11 +55,27 @@ export function createWsGateway(config: AdapterConfig) {
         pending.length = 0;
       });
 
-      // client -> upstream
+      // client -> upstream, with contract enforcement on text (operation) frames
       client.on('message', (data: RawData, isBinary: boolean) => {
         if (config.logFrames) log.info(`ws#${id} c->u ${frameLen(data)}b`);
-        if (upstreamOpen) upstream.send(data, { binary: isBinary });
-        else pending.push({ data, binary: isBinary });
+        if (isBinary) {
+          toUpstream(data, true);
+          return;
+        }
+        let decision: ReturnType<typeof enforceClientText>;
+        try {
+          decision = enforceClientText(data.toString());
+        } catch (e) {
+          log.warn(`ws#${id} enforce error`, (e as Error).message);
+          decision = { type: 'forward' };
+        }
+        if (decision.type === 'reject') {
+          const frame = JSON.stringify({ id: decision.id, type: 'error', payload: [{ message: decision.message }] });
+          if (client.readyState === WebSocket.OPEN) client.send(frame);
+          log.info(`ws#${id} rejected op ${decision.id}: ${decision.message}`);
+          return; // not forwarded
+        }
+        toUpstream(decision.type === 'rewrite' ? decision.text : data, false);
       });
 
       // upstream -> client
