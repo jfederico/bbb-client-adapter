@@ -8,6 +8,7 @@ import { fetchDisabledFeatures, sessionTokenOf } from './enforce/features.js';
 /** Mutations whose decision depends on the meeting's disabled features (#17, #18). */
 const FEATURE_GATED = /\b(pollCreate|userSetSpeechLocale)\b/;
 import { log } from './log.js';
+import { CallModeratorCooldown } from './enforce/cooldown.js';
 
 const SUBPROTOCOL = 'graphql-transport-ws';
 
@@ -20,6 +21,8 @@ const SUBPROTOCOL = 'graphql-transport-ws';
  * the transport.
  */
 export function createWsGateway(config: AdapterConfig) {
+  // #20: one cooldown for every connection, since a user may call from several.
+  const callModerator = new CallModeratorCooldown(config.callModeratorCooldownSec * 1000);
   const wss = new WebSocketServer({
     noServer: true,
     handleProtocols: (protocols) => (protocols.has(SUBPROTOCOL) ? SUBPROTOCOL : false),
@@ -44,7 +47,8 @@ export function createWsGateway(config: AdapterConfig) {
       });
 
       const server = config.serverChanges;
-      const needJoinWatch = !server.has(5) || !server.has(19);
+      // The watch also gives the userId the unmute answer (#19) and the call-moderator cooldown (#20) need.
+      const needJoinWatch = !server.has(5) || !server.has(19) || !server.has(20);
       const needFeatures = !server.has(17) || !server.has(18);
       const pending: Array<{ data: RawData | string; binary: boolean }> = [];
       const aliasById = new Map<string, ResponseAlias>();
@@ -135,7 +139,7 @@ export function createWsGateway(config: AdapterConfig) {
         if (featuresRead && disabledFeatures === null && FEATURE_GATED.test(text)) await featuresRead;
         let decision: ReturnType<typeof enforceClientText>;
         try {
-          decision = enforceClientText(text, { joined, userId, disabledFeatures, serverChanges: server });
+          decision = enforceClientText(text, { joined, userId, disabledFeatures, serverChanges: server, callModerator });
         } catch (e) {
           log.warn(`ws#${id} enforce error`, (e as Error).message);
           decision = { type: 'forward' };

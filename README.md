@@ -126,6 +126,11 @@ values go in `ADAPTER_CLIENT_SETTINGS` and reach the server through the same cre
 `issue-15` 0/2 → 2/2 and `issue-21` 0/3 → 3/3 through the adapter, with
 `profiles/conformance.env`.
 
+**Implemented — jfederico/bigbluebutton#20, the breakout call-moderator cooldown:** a user's
+`breakoutRoomCallModerator` within `ADAPTER_CALL_MODERATOR_COOLDOWN_SEC` (30 s, as html5) of their
+last admitted call is answered `true` and not forwarded, as the proposed server ignores it. The
+cooldown is per user across all their connections; a refused call does not restart it.
+
 **Implemented — jfederico/bigbluebutton#17, #18 and #19, feature switches and the unmute answer:**
 
 - the meeting's `disabledFeatures` hold for every path to a feature: with `polls` disabled no
@@ -163,6 +168,7 @@ time:
 | #15 + #21 | limits and behaviours (`ADAPTER_CLIENT_SETTINGS` is not sent) |
 | #17, #18 | disabled features (the meeting's features are not read) |
 | #19 | the unmute answer |
+| #20 | the breakout call-moderator cooldown |
 
 What stays the adapter's on such a server: serving client builds (`ADAPTER_STATIC`), sending each
 client to its page on the adapter's origin, and rewriting the advertised GraphQL URLs.
@@ -191,6 +197,7 @@ Config (env, see `.env.example`):
 | `ADAPTER_CONNECTION_STATUS` | unset | server-owned heartbeat: `interval,warning,danger,critical` in ms (e.g. `4000,300,600,900`) |
 | `ADAPTER_STATIC` | unset | client builds the adapter serves itself: `/prefix/=directory`, separated by `,` (e.g. `/meet/=/home/ubuntu/xdev/bbb-client-meet/dist`). A path with no file gets the prefix's `index.html`. |
 | `ADAPTER_CLIENT_SETTINGS` | unset | other server-owned client settings, as a JSON object merged into every create |
+| `ADAPTER_CALL_MODERATOR_COOLDOWN_SEC` | `30` | seconds a user waits between breakout "call moderator" calls (#20), as html5; `0` disables it |
 | `ADAPTER_SERVER_CHANGES` | unset | proposals the server implements itself, by issue number (`5,6,7`) or `all`: the adapter leaves those to the server (see below) |
 
 ## Check

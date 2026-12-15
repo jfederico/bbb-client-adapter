@@ -47,10 +47,15 @@ export interface AdapterConfig {
    * server instead of enforcing it a second time. Empty for an unmodified server.
    */
   serverChanges: ReadonlySet<number>;
+  /**
+   * Seconds a user waits between breakout "call moderator" calls (#20), from
+   * ADAPTER_CALL_MODERATOR_COOLDOWN_SEC; 30 as html5; 0 disables it.
+   */
+  callModeratorCooldownSec: number;
 }
 
 /** The proposals the adapter can enforce, by issue number. */
-export const KNOWN_CHANGES = [5, 6, 7, 8, 13, 15, 17, 18, 19, 21] as const;
+export const KNOWN_CHANGES = [5, 6, 7, 8, 13, 15, 17, 18, 19, 20, 21] as const;
 
 /** Parse ADAPTER_SERVER_CHANGES: issue numbers (with or without `#`), or `all`. */
 export function parseServerChanges(spec: string): Set<number> {
@@ -126,6 +131,7 @@ export function loadConfig(): AdapterConfig {
     clients: parseClients(process.env.ADAPTER_CLIENTS ?? 'conformance=/html5client/?client=conformance'),
     clientSettings: loadClientSettings(serverChanges),
     serverChanges,
+    callModeratorCooldownSec: Number(process.env.ADAPTER_CALL_MODERATOR_COOLDOWN_SEC ?? 30),
     staticDirs: parseStatic(process.env.ADAPTER_STATIC ?? ''),
   };
 }

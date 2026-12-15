@@ -1,3 +1,4 @@
+import type { CallModeratorCooldown } from './cooldown.js';
 import {
   parse,
   print,
@@ -61,6 +62,8 @@ export interface ClientState {
   userId?: string;
   /** The meeting's disabled features, once read from the server (#17, #18); null = unknown. */
   disabledFeatures?: Set<string> | null;
+  /** The breakout call-moderator cooldown, shared by every connection (#20); none = not enforced. */
+  callModerator?: CallModeratorCooldown;
   /** Proposals the server implements itself (issue numbers): the adapter leaves those checks to it. */
   serverChanges?: ReadonlySet<number>;
 }
@@ -231,6 +234,10 @@ function featureGate(
       }
       return null;
     }
+    case 'breakoutRoomCallModerator':
+      // #20: within the user's cooldown the server would post nothing; answer `true` and forward nothing.
+      if (server?.has(20) || !state.callModerator || !state.userId) return null;
+      return state.callModerator.allow(state.userId, Date.now()) ? null : ignored();
     default:
       return null;
   }
