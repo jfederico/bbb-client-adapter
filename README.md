@@ -32,17 +32,22 @@ The package installs:
 | `/usr/share/bbb-client-adapter/` | Application (dist/ and node_modules/) |
 | `/etc/bigbluebutton/bbb-client-adapter.env` | Configuration (conffile) |
 | `/lib/systemd/system/bbb-client-adapter.service` | systemd unit (runs as `bigbluebutton-adapter`) |
-| `/etc/nginx/sites-available/bbb-client-adapter` | nginx server block for `:3443` (conffile) |
+| `/etc/bigbluebutton/nginx/adapter.nginx` | Routes `/bigbluebutton/api/join` and `/create` on the BBB site to the adapter (conffile) |
+| `/etc/nginx/conf.d/bbb-adapter-internal.conf` | Local-only nginx server on `127.0.0.1:3101` that the adapter uses to reach BBB's backends (conffile) |
 | `/usr/share/doc/bbb-client-adapter/profiles/` | Stock and loco profile examples |
 
 After installation:
 
 - The adapter runs as a systemd service on port **3100** (HTTP).
-- nginx reverse-proxies port **3443** (HTTPS) to the adapter, with WebSocket support.
-- The postinst fills in the hostname and TLS certificate paths automatically (from Let's
-  Encrypt or the BBB certificate).
-- Meet is accessible at `https://<hostname>:3443/meet/` through the adapter, and also at
-  `https://<hostname>/meet/` directly via nginx (from the `bbb-client-meet` package).
+- Everything stays on the BBB host name and port **443**; no extra port is opened. The BBB
+  nginx site sends `/bigbluebutton/api/join`, `/bigbluebutton/api/create` and `/graphql` to the
+  adapter; everything else goes to BBB as before.
+- The postinst replaces `/etc/bigbluebutton/nginx/include_default.nginx` so `/graphql` goes to
+  the adapter instead of `graphql.nginx` (the original is kept as
+  `include_default.nginx.bak-pre-adapter` and restored on removal).
+- The adapter reaches BBB through `127.0.0.1:3101`, which goes straight to bbb-web, the GraphQL
+  middleware and Hasura, so requests never loop back through the adapter.
+- Meet is at `https://<hostname>/meet/` (from the `bbb-client-meet` package).
 
 ### Server configuration
 
@@ -53,7 +58,7 @@ The adapter requires these settings in `/etc/bigbluebutton/bbb-web.properties`:
 allowOverrideClientSettingsOnCreateCall=true
 
 # Register the clients the server allows
-allowedClientUrls=html5=https://<hostname>/html5client/join,conformance=https://<hostname>:3443/html5client/?client=conformance,meet=https://<hostname>:3443/meet/
+allowedClientUrls=html5=https://<hostname>/html5client/join,conformance=https://<hostname>/html5client/?client=conformance,meet=https://<hostname>/meet/
 ```
 
 Then restart:
@@ -75,8 +80,8 @@ Edit `/etc/bigbluebutton/bbb-client-adapter.env` to configure the adapter. The d
 work for a stock BigBlueButton server with Meet installed:
 
 ```bash
-# The BBB server this adapter sits in front of
-UPSTREAM_ORIGIN=https://127.0.0.1
+# BBB's backends, through the local-only nginx server (avoids a loop through the adapter)
+UPSTREAM_ORIGIN=http://127.0.0.1:3101
 
 # Clients the adapter serves (name=path)
 ADAPTER_CLIENTS=conformance=/html5client/?client=conformance,meet=/meet/
@@ -84,7 +89,7 @@ ADAPTER_CLIENTS=conformance=/html5client/?client=conformance,meet=/meet/
 # Serve Meet from the bbb-client-meet package's web root
 ADAPTER_STATIC=/meet/=/var/www/bbb-client-meet/meet
 
-# Port the adapter listens on (nginx proxies :3443 to this)
+# Port the adapter listens on (the BBB nginx site proxies to this)
 ADAPTER_PORT=3100
 ```
 

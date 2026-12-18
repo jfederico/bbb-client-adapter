@@ -40,8 +40,8 @@ cat > "${CONF_DIR}/bbb-client-adapter.env" <<'ENVFILE'
 # bbb-client-adapter configuration.
 # See /usr/share/doc/bbb-client-adapter/profiles/ for stock and loco examples.
 
-# The BBB server this adapter sits in front of (default: same host over HTTPS).
-UPSTREAM_ORIGIN=https://127.0.0.1
+# The BBB backends, reached through the internal nginx server on :3101 (no adapter loop).
+UPSTREAM_ORIGIN=http://127.0.0.1:3101
 
 # Which contract changes the server implements (empty = stock server, all = loco).
 # ADAPTER_SERVER_CHANGES=
@@ -91,40 +91,69 @@ Environment=NODE_TLS_REJECT_UNAUTHORIZED=0
 WantedBy=multi-user.target
 UNIT
 
-# --- nginx site ---
-NGINX_DIR="${PKG_DIR}/etc/nginx/sites-available"
-mkdir -p "$NGINX_DIR"
-cat > "${NGINX_DIR}/bbb-client-adapter" <<'NGINX'
-# bbb-client-adapter: reverse proxy to the adapter on :3443 (HTTPS).
-# The postinst script fills in server_name and ssl_certificate paths.
-map $http_upgrade $adapter_connection_upgrade {
-  default upgrade;
-  ''      close;
-}
-
+# --- nginx configs for port 443 routing ---
+# Internal backend server (adapter connects here, routes to BBB backends directly)
+CONF_D="${PKG_DIR}/etc/nginx/conf.d"
+mkdir -p "$CONF_D"
+cat > "${CONF_D}/bbb-adapter-internal.conf" <<'NGINX'
 server {
-  listen 3443 ssl http2;
-  listen [::]:3443 ssl http2;
-  server_name _;
+    listen 127.0.0.1:3101;
+    large_client_header_buffers 16 64k;
 
-  ssl_certificate     /etc/letsencrypt/live/_/fullchain.pem;
-  ssl_certificate_key /etc/letsencrypt/live/_/privkey.pem;
-  ssl_protocols TLSv1.2 TLSv1.3;
+    location /bigbluebutton {
+        proxy_http_version 1.1;
+        proxy_pass http://127.0.0.1:8090;
+        proxy_redirect default;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Host $host;
+        add_header P3P 'CP="No P3P policy available"';
+    }
 
-  client_max_body_size 100m;
+    location = /graphql {
+        proxy_http_version 1.1;
+        proxy_pass http://127.0.0.1:8378;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "Upgrade";
+        proxy_read_timeout 6h;
+        proxy_send_timeout 6h;
+    }
 
-  location / {
+    location /api/rest/ {
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_pass http://127.0.0.1:8185;
+    }
+
+    location /bigbluebutton/rtt-check {
+        add_header X-Server-Epoch-Msec $msec;
+        add_header X-Request-Id $request_id;
+        add_header 'Access-Control-Allow-Origin' '*';
+        add_header 'Access-Control-Expose-Headers' 'X-Server-Epoch-Msec,X-Request-Id';
+        return 200 "";
+    }
+}
+NGINX
+
+# Adapter include for the main BBB site (join/create -> adapter)
+BBB_NGINX="${PKG_DIR}/etc/bigbluebutton/nginx"
+mkdir -p "$BBB_NGINX"
+cat > "${BBB_NGINX}/adapter.nginx" <<'NGINX'
+# bbb-client-adapter: route join and create through the adapter.
+location = /bigbluebutton/api/join {
     proxy_pass http://127.0.0.1:3100;
     proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $real_scheme;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection $adapter_connection_upgrade;
-    proxy_read_timeout 6h;
-    proxy_send_timeout 6h;
-    proxy_buffering off;
-  }
+}
+
+location = /bigbluebutton/api/create {
+    proxy_pass http://127.0.0.1:3100;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $real_scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 NGINX
 
@@ -150,7 +179,8 @@ EOF
 
 cat > "${PKG_DIR}/DEBIAN/conffiles" <<EOF
 /etc/bigbluebutton/bbb-client-adapter.env
-/etc/nginx/sites-available/bbb-client-adapter
+/etc/nginx/conf.d/bbb-adapter-internal.conf
+/etc/bigbluebutton/nginx/adapter.nginx
 EOF
 
 cat > "${PKG_DIR}/DEBIAN/preinst" <<'EOF'
@@ -167,50 +197,85 @@ cat > "${PKG_DIR}/DEBIAN/postinst" <<'EOF'
 #!/bin/bash
 set -e
 if [ "$1" = "configure" ]; then
-  SITE=/etc/nginx/sites-available/bbb-client-adapter
+  # Override include_default.nginx to route /graphql through the adapter.
+  # The standard graphql.nginx sends /graphql to :8378 (graphql-middleware);
+  # we exclude it and route through the adapter, which relays to the internal
+  # backend (:3101 -> :8378).
+  INCLUDE_DEFAULT="/etc/bigbluebutton/nginx/include_default.nginx"
+  if [ -f "$INCLUDE_DEFAULT" ] && \
+     ! grep -q "adapter handles it" "$INCLUDE_DEFAULT" 2>/dev/null; then
+    cp "$INCLUDE_DEFAULT" "${INCLUDE_DEFAULT}.bak-pre-adapter"
 
-  # Fill in server_name and certificate paths.
-  # Get the hostname from the bigbluebutton nginx site, or the system hostname.
-  BBB_SITE=/etc/nginx/sites-enabled/bigbluebutton
-  HOST=""
-  if [ -f "$BBB_SITE" ]; then
-    HOST=$(grep -m1 'server_name ' "$BBB_SITE" | sed 's/.*server_name\s\+//;s/\s*;\s*$//')
-  fi
-  HOST="${HOST:-$(hostname -f)}"
+    {
+      echo "# Standard BBB includes (graphql.nginx excluded — the adapter handles it)"
+      for f in /usr/share/bigbluebutton/nginx/*.nginx; do
+        base=$(basename "$f")
+        case "$base" in
+          graphql.nginx|bbb-html5.nginx.dev) continue ;;
+        esac
+        echo "include /usr/share/bigbluebutton/nginx/${base};"
+      done
+      cat <<'GRAPHQL'
 
-  # Look for certs: first in the BBB nginx site, then Let's Encrypt, then snakeoil.
-  CERT="" KEY=""
-  if [ -f "$BBB_SITE" ]; then
-    CERT=$(grep -m1 '^\s*ssl_certificate ' "$BBB_SITE" | sed 's/.*ssl_certificate\s\+//;s/\s*;\s*$//')
-    KEY=$(grep -m1 '^\s*ssl_certificate_key ' "$BBB_SITE" | sed 's/.*ssl_certificate_key\s\+//;s/\s*;\s*$//')
-  fi
-  if [ -z "$CERT" ] && [ -d "/etc/letsencrypt/live/${HOST}" ]; then
-    CERT="/etc/letsencrypt/live/${HOST}/fullchain.pem"
-    KEY="/etc/letsencrypt/live/${HOST}/privkey.pem"
-  fi
-  if [ -z "$CERT" ]; then
-    CERT="/etc/ssl/certs/ssl-cert-snakeoil.pem"
-    KEY="/etc/ssl/private/ssl-cert-snakeoil.key"
+location = /graphql {
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "Upgrade";
+    proxy_set_header Host $host;
+    proxy_pass http://127.0.0.1:3100;
+    proxy_read_timeout 6h;
+    proxy_send_timeout 6h;
+    proxy_buffering off;
+}
+
+location /api/rest/meetingStaticData {
+    auth_request /bigbluebutton/connection/checkGraphqlAuthorization;
+    auth_request_set $meeting_id $sent_http_meeting_id;
+    proxy_cache client_settings_cache;
+    proxy_cache_key "$uri|$meeting_id";
+    proxy_cache_use_stale updating;
+    proxy_cache_valid 24h;
+    proxy_cache_lock on;
+    proxy_cache_lock_timeout 5s;
+    proxy_cache_lock_age 10s;
+    add_header X-Cached $upstream_cache_status;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_connect_timeout 3s;
+    proxy_send_timeout 15s;
+    proxy_read_timeout 30s;
+    proxy_set_header Host $host;
+    proxy_pass http://127.0.0.1:8185;
+}
+
+location /api/rest/userMetadata {
+    auth_request /bigbluebutton/connection/checkGraphqlAuthorization;
+    auth_request_set $meeting_id $sent_http_meeting_id;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_pass http://127.0.0.1:8185;
+}
+GRAPHQL
+    } > "$INCLUDE_DEFAULT"
   fi
 
-  # Always write the current values (the file is a conffile, so dpkg
-  # will ask before overwriting manual edits on upgrade).
-  sed -i "s|^\(\s*\)server_name .*|\\1server_name ${HOST};|" "$SITE"
-  sed -i "s|^\(\s*\)ssl_certificate .*|\\1ssl_certificate ${CERT};|" "$SITE"
-  sed -i "s|^\(\s*\)ssl_certificate_key .*|\\1ssl_certificate_key ${KEY};|" "$SITE"
-
-  # Enable the site
-  ln -sf "$SITE" /etc/nginx/sites-enabled/bbb-client-adapter
+  # Remove the old :3443 site if upgrading from an older version
+  rm -f /etc/nginx/sites-enabled/bbb-client-adapter
 
   # Reload nginx
   if systemctl is-active --quiet nginx; then
-    systemctl reload nginx || true
+    nginx -t 2>/dev/null && systemctl reload nginx || true
   fi
 
   # Enable and start the adapter
   systemctl daemon-reload
   systemctl enable bbb-client-adapter.service
   systemctl restart bbb-client-adapter.service
+
+  echo ""
+  echo "bbb-client-adapter installed. Run the setup script to complete configuration:"
+  echo "  sudo bash /usr/share/bbb-client-adapter/scripts/setup.sh"
 fi
 EOF
 chmod 0755 "${PKG_DIR}/DEBIAN/postinst"
@@ -221,9 +286,20 @@ set -e
 if [ "$1" = "remove" ]; then
   systemctl stop bbb-client-adapter.service || true
   systemctl disable bbb-client-adapter.service || true
+
+  # Remove adapter nginx configs
   rm -f /etc/nginx/sites-enabled/bbb-client-adapter
+  rm -f /etc/bigbluebutton/nginx/adapter.nginx
+  rm -f /etc/nginx/conf.d/bbb-adapter-internal.conf
+
+  # Restore include_default.nginx from backup
+  if [ -f /etc/bigbluebutton/nginx/include_default.nginx.bak-pre-adapter ]; then
+    mv /etc/bigbluebutton/nginx/include_default.nginx.bak-pre-adapter \
+       /etc/bigbluebutton/nginx/include_default.nginx
+  fi
+
   if systemctl is-active --quiet nginx; then
-    systemctl reload nginx || true
+    nginx -t 2>/dev/null && systemctl reload nginx || true
   fi
 fi
 EOF
