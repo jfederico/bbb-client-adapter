@@ -1,0 +1,87 @@
+name: Build and publish
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md"]
+  pull_request:
+    paths-ignore: ["**/*.md"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Build .deb
+        run: bash build/deb.sh
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-package
+          path: artifacts/*.deb
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-noble-40-clients
+      cancel-in-progress: false
+    steps:
+      - name: Download .deb
+        uses: actions/download-artifact@v4
+        with:
+          name: deb-package
+          path: incoming
+
+      - name: Checkout bbb-apt gh-pages
+        uses: actions/checkout@v5
+        with:
+          repository: jfederico/bbb-apt
+          ref: gh-pages
+          path: repo
+          ssh-key: ${{ secrets.BBB_APT_DEPLOY_KEY }}
+
+      - name: Checkout bbb-apt scripts
+        uses: actions/checkout@v5
+        with:
+          repository: jfederico/bbb-apt
+          ref: main
+          path: apt-main
+          ssh-key: ${{ secrets.BBB_APT_DEPLOY_KEY }}
+          sparse-checkout: scripts
+
+      - name: Import GPG key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+
+      - name: Publish to noble-40-clients
+        run: |
+          cd repo
+          bash ../apt-main/scripts/update-repo.sh noble-40-clients ../incoming/*.deb
+
+      - name: Push to bbb-apt
+        run: |
+          cd repo
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          PKGS=$(ls ../incoming/*.deb | xargs -I{} basename {} | tr '\n' ', ' | sed 's/,$//')
+          git commit -m "Publish ${PKGS} to noble-40-clients" || echo "No changes"
+          git push
