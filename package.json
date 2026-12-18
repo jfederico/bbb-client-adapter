@@ -1,10 +1,13 @@
 {
   "name": "bbb-client-adapter",
   "version": "0.1.0",
+  "license": "LGPL-3.0-only",
   "private": true,
   "description": "Phase 1 gateway: implements the BigBlueButton client contract in front of an unmodified BBB server.",
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

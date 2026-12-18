@@ -225,3 +225,8 @@ it is a shell file, so source it:
 set -a; . profiles/conformance.env; set +a
 UPSTREAM_ORIGIN=https://10.127.24.105 node dist/server.js
 ```
+
+## License
+
+bbb-client-adapter is free software under the GNU Lesser General Public License, version 3
+(LGPL-3.0-only), the license BigBlueButton itself uses. See [LICENSE](LICENSE).
