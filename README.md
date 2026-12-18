@@ -62,6 +62,13 @@ Then restart:
 sudo bbb-conf --restart
 ```
 
+Or run the included setup script, which detects the hostname and configures everything:
+
+```bash
+sudo bash scripts/setup.sh        # stock server
+sudo bash scripts/setup.sh --loco  # loco server
+```
+
 ### Adapter configuration
 
 Edit `/etc/bigbluebutton/bbb-client-adapter.env` to configure the adapter. The defaults

@@ -61,6 +61,12 @@ DOC_DIR="${PKG_DIR}/usr/share/doc/bbb-client-adapter/profiles"
 mkdir -p "$DOC_DIR"
 cp profiles/*.env "$DOC_DIR/" 2>/dev/null || true
 
+# --- Setup script ---
+SCRIPTS_DIR="${PKG_DIR}/usr/share/bbb-client-adapter/scripts"
+mkdir -p "$SCRIPTS_DIR"
+cp scripts/setup.sh "$SCRIPTS_DIR/" 2>/dev/null || true
+chmod +x "$SCRIPTS_DIR/setup.sh" 2>/dev/null || true
+
 # --- systemd unit ---
 UNIT_DIR="${PKG_DIR}/lib/systemd/system"
 mkdir -p "$UNIT_DIR"
