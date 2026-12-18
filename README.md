@@ -5,7 +5,106 @@ It implements the contract **in front of an unmodified BigBlueButton server**, s
 separate client can speak the contract without any change to BBB core. It is the
 enforcement point that the Phase 2 `loco` changes otherwise bake into the server.
 
-See `~/xdev/ROADMAP.md` (Phase 1) and the contract's `transport/` for the protocol.
+
+## Installation
+
+### From the apt repository
+
+Add the package repository and install:
+
+```bash
+# Add the signing key and repository
+curl -fsSL https://jfederico.github.io/bbb-apt/key.asc \
+  | sudo tee /etc/apt/keyrings/bbb-apt.asc > /dev/null
+
+echo "deb [signed-by=/etc/apt/keyrings/bbb-apt.asc] https://jfederico.github.io/bbb-apt noble-40-clients main" \
+  | sudo tee /etc/apt/sources.list.d/bbb-apt.list
+
+# Install (also installs bbb-client-meet as a suggestion)
+sudo apt-get update
+sudo apt-get install bbb-client-adapter bbb-client-meet
+```
+
+The package installs:
+
+| Path | What |
+| --- | --- |
+| `/usr/share/bbb-client-adapter/` | Application (dist/ and node_modules/) |
+| `/etc/bigbluebutton/bbb-client-adapter.env` | Configuration (conffile) |
+| `/lib/systemd/system/bbb-client-adapter.service` | systemd unit (runs as `bigbluebutton-adapter`) |
+| `/etc/nginx/sites-available/bbb-client-adapter` | nginx server block for `:3443` (conffile) |
+| `/usr/share/doc/bbb-client-adapter/profiles/` | Stock and loco profile examples |
+
+After installation:
+
+- The adapter runs as a systemd service on port **3100** (HTTP).
+- nginx reverse-proxies port **3443** (HTTPS) to the adapter, with WebSocket support.
+- The postinst fills in the hostname and TLS certificate paths automatically (from Let's
+  Encrypt or the BBB certificate).
+- Meet is accessible at `https://<hostname>:3443/meet/` through the adapter, and also at
+  `https://<hostname>/meet/` directly via nginx (from the `bbb-client-meet` package).
+
+### Server configuration
+
+The adapter requires these settings in `/etc/bigbluebutton/bbb-web.properties`:
+
+```properties
+# Allow the adapter and Meet to override client settings on create
+allowOverrideClientSettingsOnCreateCall=true
+
+# Register the clients the server allows
+allowedClientUrls=html5=https://<hostname>/html5client/join,conformance=https://<hostname>:3443/html5client/?client=conformance,meet=https://<hostname>:3443/meet/
+```
+
+Then restart:
+
+```bash
+sudo bbb-conf --restart
+```
+
+### Adapter configuration
+
+Edit `/etc/bigbluebutton/bbb-client-adapter.env` to configure the adapter. The defaults
+work for a stock BigBlueButton server with Meet installed:
+
+```bash
+# The BBB server this adapter sits in front of
+UPSTREAM_ORIGIN=https://127.0.0.1
+
+# Clients the adapter serves (name=path)
+ADAPTER_CLIENTS=conformance=/html5client/?client=conformance,meet=/meet/
+
+# Serve Meet from the bbb-client-meet package's web root
+ADAPTER_STATIC=/meet/=/var/www/bbb-client-meet/meet
+
+# Port the adapter listens on (nginx proxies :3443 to this)
+ADAPTER_PORT=3100
+```
+
+For a server with the fork's loco changes, copy the loco profile:
+
+```bash
+sudo cp /usr/share/doc/bbb-client-adapter/profiles/loco.env \
+  /etc/bigbluebutton/bbb-client-adapter.env
+sudo systemctl restart bbb-client-adapter
+```
+
+### Service management
+
+```bash
+sudo systemctl status bbb-client-adapter   # check status
+sudo systemctl restart bbb-client-adapter  # restart after config changes
+journalctl -u bbb-client-adapter -f        # follow logs
+```
+
+### Building from source
+
+```bash
+npm install
+npm run build        # typecheck + tsc → dist/
+bash build/deb.sh    # → artifacts/bbb-client-adapter_<version>_all.deb
+```
+
 
 ## Status — Milestone 1: thin end-to-end proxy
 
