@@ -8,22 +8,56 @@ enforcement point that the Phase 2 `loco` changes otherwise bake into the server
 
 ## Installation
 
+### Requirements
+
+- **A BigBlueButton 4.0 server, already installed and working** (stock release, for example
+  from `bbb-install.sh`), on Ubuntu 24.04 (noble). The package adds to BigBlueButton's own nginx
+  site and relies on what it defines (`$real_scheme`, the `client_settings_cache` zone,
+  `/bigbluebutton/connection/checkGraphqlAuthorization` and
+  `/etc/bigbluebutton/nginx/include_default.nginx`), so install BigBlueButton first.
+- **Package dependencies:** `nodejs (>= 22)` and `nginx`. BigBlueButton 4.0 already installs
+  Node.js from NodeSource (24.x) and nginx, so apt adds nothing on a BigBlueButton server. On a
+  plain Ubuntu 24.04 install, `nodejs` from Ubuntu is 18.x and the install fails; add NodeSource
+  first.
+- **Recommended:** `bbb-client-meet`, the client the adapter serves (a `Suggests`, so apt does
+  not install it unless you name it).
+- **Ports:** nothing new to open. The adapter listens on 3100 and the internal nginx server on
+  127.0.0.1:3101; clients reach both through 443. Keep 3100 closed in the firewall (the
+  `bbb-install.sh` firewall already does).
+
+For a server built from the fork's loco branch, the adapter is optional: the server implements
+the contract itself, and Meet works with `bbb-client-meet` alone.
+
 ### From the apt repository
 
 Add the package repository and install:
 
 ```bash
 # Add the signing key and repository
+sudo install -d -m 0755 /etc/apt/keyrings
 curl -fsSL https://jfederico.github.io/bbb-apt/key.asc \
   | sudo tee /etc/apt/keyrings/bbb-apt.asc > /dev/null
 
 echo "deb [signed-by=/etc/apt/keyrings/bbb-apt.asc] https://jfederico.github.io/bbb-apt noble-40-clients main" \
   | sudo tee /etc/apt/sources.list.d/bbb-apt.list
 
-# Install (also installs bbb-client-meet as a suggestion)
+# Install the adapter and Meet
 sudo apt-get update
 sudo apt-get install bbb-client-adapter bbb-client-meet
+
+# Configure bbb-web and nginx for them (restarts BigBlueButton: run it with no meetings going)
+sudo bash /usr/share/bbb-client-adapter/scripts/setup.sh
 ```
+
+Then check it:
+
+```bash
+systemctl is-active bbb-client-adapter                                     # active
+curl -s -o /dev/null -w '%{http_code}\n' https://<hostname>/meet/          # 200
+```
+
+A join link with `&client=meet` added (checksum computed over the parameters including it) now
+opens Meet; the same link without it opens html5.
 
 The package installs:
 
@@ -67,12 +101,17 @@ Then restart:
 sudo bbb-conf --restart
 ```
 
-Or run the included setup script, which detects the hostname and configures everything:
+`setup.sh` (installed as `/usr/share/bbb-client-adapter/scripts/setup.sh`) does all of this:
+it reads the host name from the BigBlueButton nginx site, writes both properties, writes the
+nginx files, points the adapter at 127.0.0.1:3101 and restarts the adapter, nginx and
+BigBlueButton. Pass `--loco` on a server built from the fork's loco branch.
 
-```bash
-sudo bash scripts/setup.sh        # stock server
-sudo bash scripts/setup.sh --loco  # loco server
-```
+### Removal
+
+`sudo apt-get remove bbb-client-adapter` stops the service, removes its nginx files and restores
+`include_default.nginx` from the backup, so `/graphql` goes straight to BigBlueButton again.
+Remove `client=` entries other than html5 from `allowedClientUrls` yourself, then
+`sudo bbb-conf --restart`.
 
 ### Adapter configuration
 
