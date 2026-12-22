@@ -153,8 +153,21 @@ journalctl -u bbb-client-adapter -f        # follow logs
 ```bash
 npm install
 npm run build        # typecheck + tsc → dist/
-bash build/deb.sh    # → artifacts/bbb-client-adapter_<version>_all.deb
+bash build/deb.sh    # → artifacts/bbb-client-adapter_<version>_all.deb (dev version)
 ```
+
+### Versions and releases
+
+`package.json` holds the last released version. Every push to `main` (other than README-only
+changes) builds and publishes a dev version of the next patch,
+`<x.y.z+1>~dev<commit date, UTC>.<short sha>`, for example `0.1.1~dev202612211030.c642098`.
+It sorts above the last release and below the next one, so `apt-get upgrade` takes each new
+build, and `dpkg -l bbb-client-adapter` shows which commit is installed.
+
+To release: set the new version in `package.json`, push that commit to `main`, then push the tag
+`v<version>` on it. CI builds that tag with `bash build/deb.sh --release` (the exact version) and
+publishes it; it fails if the tag and `package.json` differ. Push the tag after `main`, so the
+release is what the apt repository keeps (it keeps one version per package).
 
 
 ## Status — Milestone 1: thin end-to-end proxy

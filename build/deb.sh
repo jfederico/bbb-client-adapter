@@ -2,6 +2,7 @@
 # build/deb.sh — Build a .deb package for bbb-client-adapter.
 #
 # Run from the repo root after `npm run build` (dist/ must exist).
+# Usage: bash build/deb.sh [--release]
 # Output: artifacts/bbb-client-adapter_<version>_all.deb
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,10 +12,22 @@ if [ ! -d dist ]; then
   exit 1
 fi
 
-# Version from package.json
+# Release builds (--release, from a v<version> tag) use package.json's version.
+# Other builds are dev builds of the next patch: <x.y.z+1>~dev<commit date UTC>.<sha>,
+# which sorts above the last release and below the next one.
 VERSION=$(node -p "require('./package.json').version")
-GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
-DEB_VERSION="${VERSION}"
+if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "package.json version must be x.y.z, got: ${VERSION}" >&2
+  exit 1
+fi
+GIT_SHA=$(git rev-parse --short=7 HEAD)
+if [ "${1:-}" = "--release" ]; then
+  DEB_VERSION="${VERSION}"
+else
+  IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION"
+  COMMIT_DATE=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M)
+  DEB_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))~dev${COMMIT_DATE}.${GIT_SHA}"
+fi
 
 echo "Building bbb-client-adapter ${DEB_VERSION} (${GIT_SHA})"
 
